@@ -679,6 +679,55 @@ def test_quality_assessment_after_cure_all_succeeds(auth_client):
     assert "SERVER ERROR" not in qa_resp.text
 
 
+def test_custom_confirmation_modal_and_toast_replace_native_dialogs(auth_client):
+    """
+    Verify all interactive module views use the custom Neo-Brutalist confirmation modal
+    and toast notification stack instead of browser-native confirm()/alert() popups,
+    and ensure rendered <script> tags stay balanced across module pages.
+    """
+    import re
+
+    load_resp = auth_client.get("/sample/chaos", follow_redirects=False)
+    assert load_resp.status_code == 303
+    if "session_id" in load_resp.cookies:
+        auth_client.cookies.set("session_id", load_resp.cookies["session_id"])
+
+    for route in ("/profile", "/module/nulls", "/module/duplicates", "/module/types", "/module/outliers", "/module/quality_assessment"):
+        resp = auth_client.get(route)
+        assert resp.status_code == 200, f"{route} returned {resp.status_code}"
+        html = resp.text
+        assert "ddConfirmModal" in html
+        assert "ddToastContainer" in html
+        assert "window.ddConfirmAndApply" in html
+        # No native confirm()/alert()/prompt() calls anywhere in rendered HTML
+        assert not re.search(r"(?<![A-Za-z0-9_.])(?:confirm|alert|prompt)\s*\(", html), f"Native dialog found in {route}"
+        # Balanced script tags on every rendered page
+        assert len(re.findall(r"<script\b", html)) == len(re.findall(r"</script>", html)), f"Unbalanced script tags in {route}"
+
+
+def test_stepper_state_on_bench_and_split_eval(auth_client):
+    """
+    Verify shell.html does not falsely highlight Step 1 active on /bench,
+    and routes split_eval to Step 2 instead of falling back to Step 1.
+    """
+    import re
+
+    bench_resp = auth_client.get("/bench")
+    assert bench_resp.status_code == 200
+    assert re.search(r'href="/profile"\s+class="stepper-step upcoming"', bench_resp.text)
+    assert not re.search(r'class="stepper-step active"[^>]*title="Step 1:', bench_resp.text)
+
+    load_resp = auth_client.get("/sample/leakage", follow_redirects=False)
+    assert load_resp.status_code == 303
+    if "session_id" in load_resp.cookies:
+        auth_client.cookies.set("session_id", load_resp.cookies["session_id"])
+
+    split_resp = auth_client.get("/module/split_eval")
+    assert split_resp.status_code == 200
+    assert re.search(r'href="/module/quality_assessment"\s+class="stepper-step active"', split_resp.text)
+
+
+
 
 
 

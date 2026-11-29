@@ -730,5 +730,162 @@ pre {
   box-shadow: 1px 1px 0 var(--ink);
 }
 
+/* ========================================================
+   Custom Neo-Brutalist Confirmation Modal & Toast Alerts
+   ======================================================== */
+.dd-confirm-overlay {
+  z-index: 10050;
+}
+
+.dd-confirm-box {
+  max-width: 520px;
+  padding: 24px 26px;
+}
+
+.dd-confirm-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.dd-confirm-close {
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  box-shadow: 2px 2px 0 var(--ink);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 900;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.dd-confirm-close:hover {
+  background: var(--yellow);
+}
+
+.dd-confirm-title {
+  margin: 8px 0 0;
+  font-size: 20px;
+  font-weight: 900;
+  line-height: 1.15;
+  color: var(--ink);
+}
+
+.dd-confirm-message {
+  margin: 0 0 14px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #1e293b;
+  line-height: 1.5;
+}
+
+.dd-confirm-meta {
+  background: #FFFDF0;
+  border: 2px solid var(--ink);
+  padding: 10px 12px;
+  margin-bottom: 18px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  color: #0f172a;
+  line-height: 1.5;
+}
+
+.dd-confirm-meta-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+}
+
+.dd-confirm-meta-label {
+  color: #64748b;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.dd-confirm-meta-val {
+  font-weight: 700;
+  color: var(--ink);
+  word-break: break-word;
+  text-align: right;
+}
+
+.dd-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 14px;
+  border-top: 2px solid #e2e8f0;
+}
+
+.dd-toast-container {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 10100;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 420px;
+  width: calc(100vw - 32px);
+  pointer-events: none;
+}
+
+.dd-toast {
+  pointer-events: auto;
+  background: var(--paper);
+  border: 3px solid var(--ink);
+  box-shadow: 5px 5px 0 var(--ink);
+  padding: 12px 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  animation: modal-pop 0.14s ease-out;
+}
+
+.dd-toast.success { border-left: 8px solid #007a3d; background: #f0fdf4; }
+.dd-toast.error   { border-left: 8px solid #dc2626; background: #fff1f2; }
+.dd-toast.warning { border-left: 8px solid #d97706; background: #fffbeb; }
+.dd-toast.info    { border-left: 8px solid #0284c7; background: #f0f9ff; }
+
+.dd-toast-body {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.dd-toast-close {
+  background: none;
+  border: none;
+  font-size: 16px;
+  font-weight: 900;
+  color: #475569;
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+}
+
+@media (max-width: 900px) {
+  .dd-toast-container {
+    right: 16px;
+    left: 16px;
+    bottom: 16px;
+    width: auto;
+    max-width: none;
+  }
+}
+
+
 
 

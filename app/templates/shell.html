@@ -5,26 +5,32 @@
 {% set step_num = 1 %}
 {% if current_page == 'profile' %}
   {% set step_num = 1 %}
-{% elif current_page in ('quality_assessment', 'leakage', 'leakage_advisor', 'imbalance', 'imbalance_advisor', 'nulls', 'nulls_advisor', 'outliers', 'outliers_advisor', 'types', 'duplicates') %}
+{% elif current_page in ('quality_assessment', 'leakage', 'leakage_advisor', 'imbalance', 'imbalance_advisor', 'nulls', 'nulls_advisor', 'outliers', 'outliers_advisor', 'types', 'duplicates', 'split_eval') %}
   {% set step_num = 2 %}
 {% elif current_page == 'pipeline' %}
-  {% set step_num = 3 %}
+{% set step_num = 3 %}
 {% elif current_page in ('multi_model', 'error_analysis', 'explainability') %}
-  {% set step_num = 4 %}
+{% set step_num = 4 %}
+{% elif current_page == 'bench' %}
+  {% set step_num = 0 %}
 {% endif %}
 
 <div class="consultation-stepper-bar">
   <div class="stepper-track">
     <!-- Step 1 -->
-    <a href="/profile" class="stepper-step {% if step_num == 1 %}active{% elif step_num > 1 %}completed{% else %}upcoming{% endif %}" title="Step 1: Inspect schema, datatypes, and select target">
+    <a href="/profile"
+      class="stepper-step {% if step_num == 1 %}active{% elif step_num > 1 %}completed{% else %}upcoming{% endif %}"
+      title="Step 1: Inspect schema, datatypes, and select target">
       <span class="stepper-badge">{% if step_num > 1 %}✓{% else %}1{% endif %}</span>
       <span>Intake & Target</span>
     </a>
-    
+
     <span class="stepper-divider">&rarr;</span>
 
     <!-- Step 2 -->
-    <a href="/module/quality_assessment" class="stepper-step {% if step_num == 2 %}active{% elif step_num > 2 %}completed{% else %}upcoming{% endif %}" title="Step 2: 6-Domain risk scan and AI Doctor second opinion">
+    <a href="/module/quality_assessment"
+      class="stepper-step {% if step_num == 2 %}active{% elif step_num > 2 %}completed{% else %}upcoming{% endif %}"
+      title="Step 2: 6-Domain risk scan and AI Doctor second opinion">
       <span class="stepper-badge">{% if step_num > 2 %}✓{% else %}2{% endif %}</span>
       <span>Health Score & AI Doctor</span>
     </a>
@@ -32,7 +38,9 @@
     <span class="stepper-divider">&rarr;</span>
 
     <!-- Step 3 -->
-    <a href="/module/pipeline" class="stepper-step {% if step_num == 3 %}active{% elif step_num > 3 %}completed{% else %}upcoming{% endif %}" title="Step 3: Review automated clinical treatment recipe and export code">
+    <a href="/module/pipeline"
+      class="stepper-step {% if step_num == 3 %}active{% elif step_num > 3 %}completed{% else %}upcoming{% endif %}"
+      title="Step 3: Review automated clinical treatment recipe and export code">
       <span class="stepper-badge">{% if step_num > 3 %}✓{% else %}3{% endif %}</span>
       <span>Treatment Recipe</span>
     </a>
@@ -40,14 +48,18 @@
     <span class="stepper-divider">&rarr;</span>
 
     <!-- Step 4 -->
-    <a href="/module/multi_model" class="stepper-step {% if step_num == 4 %}active{% elif step_num > 4 %}completed{% else %}upcoming{% endif %}" title="Step 4: Multi-model evaluation and production crash simulation">
+    <a href="/module/multi_model"
+      class="stepper-step {% if step_num == 4 %}active{% elif step_num > 4 %}completed{% else %}upcoming{% endif %}"
+      title="Step 4: Multi-model evaluation and production crash simulation">
       <span class="stepper-badge">4</span>
       <span>Model Gains & Crash Lab</span>
     </a>
   </div>
 
   <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-    <a href="/passport/download" class="btn secondary sm" style="font-size: 11px; font-weight: 800; padding: 6px 12px; text-decoration: none; border: 2px solid var(--ink); box-shadow: 2px 2px 0 var(--ink); display: inline-flex; align-items: center; gap: 5px;" title="Download Official Medical Passport PDF">
+    <a href="/passport/download" class="btn secondary sm"
+      style="font-size: 11px; font-weight: 800; padding: 6px 12px; text-decoration: none; border: 2px solid var(--ink); box-shadow: 2px 2px 0 var(--ink); display: inline-flex; align-items: center; gap: 5px;"
+      title="Download Official Medical Passport PDF">
       <span>📄</span> PASSPORT PDF
     </a>
   </div>
@@ -57,22 +69,25 @@
   <!-- Left Sidebar with Streamlined Consultation Journey & Diagnostic Labs -->
   <aside class="sidebar">
     {% if active_filename %}
-      <div style="background: #FFFDF0; border: 2px solid var(--ink); box-shadow: 2px 2px 0 var(--ink); padding: 8px 12px; margin-bottom: 4px; border-radius: 4px;">
-        <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase;">ACTIVE PATIENT</div>
-        <div style="font-size: 12px; font-weight: 800; color: #0f172a; word-break: break-all; font-family: 'JetBrains Mono', monospace; margin-top: 2px;">
-          {{ active_filename }}
-        </div>
+    <div
+      style="background: #FFFDF0; border: 2px solid var(--ink); box-shadow: 2px 2px 0 var(--ink); padding: 8px 12px; margin-bottom: 4px; border-radius: 4px;">
+      <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase;">ACTIVE PATIENT</div>
+      <div
+        style="font-size: 12px; font-weight: 800; color: #0f172a; word-break: break-all; font-family: 'JetBrains Mono', monospace; margin-top: 2px;">
+        {{ active_filename }}
       </div>
+    </div>
     {% endif %}
 
     <div class="sidebar-title">PATIENT CONSULTATION</div>
-    
+
     <a href="/profile" class="module-nav-item {% if current_page == 'profile' %}active{% endif %}">
       <span>1. Intake & Schema</span>
       <span class="chip built" style="font-size: 10px;">STEP 1</span>
     </a>
 
-    <a href="/module/quality_assessment" class="module-nav-item {% if current_page == 'quality_assessment' %}active{% endif %}">
+    <a href="/module/quality_assessment"
+      class="module-nav-item {% if current_page == 'quality_assessment' %}active{% endif %}">
       <span>2. Health Score & Risks</span>
       <span class="chip pass" style="font-size: 10px;">STEP 2</span>
     </a>
@@ -88,19 +103,23 @@
     </a>
 
     <div class="sidebar-title" style="margin-top: 14px;">DIAGNOSTIC LABORATORIES</div>
-    <a href="/module/leakage" class="module-nav-item {% if current_page in ('leakage', 'leakage_advisor') %}active{% endif %}">
+    <a href="/module/leakage"
+      class="module-nav-item {% if current_page in ('leakage', 'leakage_advisor') %}active{% endif %}">
       <span>🕵️ Data Leakage Hunter</span>
       <span class="chip pass" style="font-size: 10px;">AUDIT</span>
     </a>
-    <a href="/module/imbalance" class="module-nav-item {% if current_page in ('imbalance', 'imbalance_advisor') %}active{% endif %}">
+    <a href="/module/imbalance"
+      class="module-nav-item {% if current_page in ('imbalance', 'imbalance_advisor') %}active{% endif %}">
       <span>⚖️ Class Imbalance Lab</span>
       <span class="chip pass" style="font-size: 10px;">AUDIT</span>
     </a>
-    <a href="/module/nulls" class="module-nav-item {% if current_page in ('nulls', 'nulls_advisor') %}active{% endif %}">
+    <a href="/module/nulls"
+      class="module-nav-item {% if current_page in ('nulls', 'nulls_advisor') %}active{% endif %}">
       <span>🏥 Missing Values Clinic</span>
       <span class="chip pass" style="font-size: 10px;">AUDIT</span>
     </a>
-    <a href="/module/outliers" class="module-nav-item {% if current_page in ('outliers', 'outliers_advisor') %}active{% endif %}">
+    <a href="/module/outliers"
+      class="module-nav-item {% if current_page in ('outliers', 'outliers_advisor') %}active{% endif %}">
       <span>📊 Outliers & Extremes</span>
       <span class="chip pass" style="font-size: 10px;">AUDIT</span>
     </a>

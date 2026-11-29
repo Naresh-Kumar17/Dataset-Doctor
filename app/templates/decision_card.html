@@ -151,7 +151,7 @@ async function openDecisionCard(columnName) {
     loadPreview(data.recommended);
 
   } catch (err) {
-    alert('Error loading decision advice: ' + err.message);
+    window.ddToast('Error loading decision advice: ' + err.message, 'error');
     closeDecisionCard();
   }
 }
@@ -212,7 +212,7 @@ async function applySelectedDecision() {
   if (!currentDecisionData) return;
   const selected = document.querySelector('input[name="opt_choice"]:checked');
   if (!selected) {
-    alert('Please select an option.');
+    window.ddToast('Please select a remediation option first.', 'warning');
     return;
   }
   const isRecommended = (selected.value === currentDecisionData.recommended);
@@ -229,26 +229,31 @@ async function executeApply(column, optionId, decidedBy) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || 'Failed to apply decision');
 
-    alert(`Success: ${data.message}`);
     closeDecisionCard();
-    window.location.reload();
+    window.ddToastAndReload(data.message, 'success');
   } catch (err) {
-    alert('Error applying decision: ' + err.message);
+    window.ddToast('Error applying decision: ' + err.message, 'error');
   }
 }
 
 async function batchApplyAllRecommended() {
-  if (!confirm('Apply the recommended fix to ALL detected null columns? This will modify the dataset in-memory and update the decision audit log.')) {
-    return;
-  }
+  const confirmed = await window.ddConfirm({
+    badge: 'MISSING VALUES',
+    tone: 'success',
+    title: 'BATCH APPLY RECOMMENDED FIXES',
+    message: 'Apply the recommended strategy to ALL detected null columns?',
+    details: 'Modifies the active dataset in-memory and records each change in the decision audit log.',
+    confirmText: 'APPLY ALL RECOMMENDED'
+  });
+  if (!confirmed) return;
+
   try {
     const res = await fetch('/decide/apply_all', { method: 'POST' });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || 'Batch apply failed');
-    alert(`Success: ${data.message}`);
-    window.location.reload();
+    window.ddToastAndReload(data.message, 'success');
   } catch (err) {
-    alert('Error during batch apply: ' + err.message);
+    window.ddToast('Error during batch apply: ' + err.message, 'error');
   }
 }
 </script>

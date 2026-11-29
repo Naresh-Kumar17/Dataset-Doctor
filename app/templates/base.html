@@ -188,5 +188,223 @@
       }
     }
   </script>
+
+  <!-- Global Neo-Brutalist Confirmation Modal & Toast Stack -->
+  <div id="ddConfirmModal" class="modal-overlay dd-confirm-overlay" role="dialog" aria-modal="true" aria-labelledby="ddConfirmTitle" style="display: none;">
+    <div class="modal-box dd-confirm-box" onclick="event.stopPropagation()">
+      <div class="dd-confirm-header">
+        <div>
+          <span id="ddConfirmBadge" class="chip built" style="font-size: 11px;">CONFIRM ACTION</span>
+          <h3 id="ddConfirmTitle" class="dd-confirm-title">CONFIRM CLINICAL REMEDIATION</h3>
+        </div>
+        <button type="button" id="ddConfirmCloseBtn" class="dd-confirm-close" aria-label="Close confirmation dialog" title="Cancel">✕</button>
+      </div>
+      <p id="ddConfirmMessage" class="dd-confirm-message"></p>
+      <div id="ddConfirmMeta" class="dd-confirm-meta" style="display: none;"></div>
+      <div class="dd-confirm-actions">
+        <button type="button" id="ddConfirmCancelBtn" class="btn secondary">CANCEL</button>
+        <button type="button" id="ddConfirmAcceptBtn" class="btn success">CONFIRM &amp; APPLY</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="ddToastContainer" class="dd-toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script>
+    (function() {
+      let activeResolve = null;
+      const modal = document.getElementById('ddConfirmModal');
+      const badgeEl = document.getElementById('ddConfirmBadge');
+      const titleEl = document.getElementById('ddConfirmTitle');
+      const msgEl = document.getElementById('ddConfirmMessage');
+      const metaEl = document.getElementById('ddConfirmMeta');
+      const cancelBtn = document.getElementById('ddConfirmCancelBtn');
+      const closeBtn = document.getElementById('ddConfirmCloseBtn');
+      const acceptBtn = document.getElementById('ddConfirmAcceptBtn');
+      const toastContainer = document.getElementById('ddToastContainer');
+
+      const TONE_MAP = {
+        success: { chipClass: 'chip pass', btnClass: 'btn success' },
+        warning: { chipClass: 'chip medium', btnClass: 'btn' },
+        danger:  { chipClass: 'chip fail', btnClass: 'btn danger' },
+        info:    { chipClass: 'chip low', btnClass: 'btn' },
+      };
+
+      function closeModal(result) {
+        if (modal) modal.style.display = 'none';
+        const resolver = activeResolve;
+        activeResolve = null;
+        if (resolver) resolver(Boolean(result));
+      }
+
+      if (modal) {
+        modal.addEventListener('click', function(e) {
+          if (e.target === modal) closeModal(false);
+        });
+      }
+      if (cancelBtn) cancelBtn.addEventListener('click', function() { closeModal(false); });
+      if (closeBtn) closeBtn.addEventListener('click', function() { closeModal(false); });
+      if (acceptBtn) acceptBtn.addEventListener('click', function() { closeModal(true); });
+      document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape' && modal && modal.style.display === 'flex') {
+          closeModal(false);
+        }
+      });
+
+      window.ddConfirm = function(optionsOrMessage) {
+        const opts = (typeof optionsOrMessage === 'string')
+          ? { message: optionsOrMessage }
+          : (optionsOrMessage || {});
+
+        if (!modal) return Promise.resolve(false);
+        if (activeResolve) closeModal(false);
+
+        const toneCfg = TONE_MAP[opts.tone] || TONE_MAP.success;
+        badgeEl.className = toneCfg.chipClass;
+        badgeEl.textContent = opts.badge || 'CONFIRM ACTION';
+        titleEl.textContent = opts.title || 'CONFIRM CLINICAL REMEDIATION';
+        msgEl.textContent = opts.message || 'Are you sure you want to apply this remediation?';
+
+        metaEl.innerHTML = '';
+        if (Array.isArray(opts.details) && opts.details.length > 0) {
+          opts.details.forEach(function(item) {
+            const row = document.createElement('div');
+            row.className = 'dd-confirm-meta-row';
+            const k = document.createElement('span');
+            k.className = 'dd-confirm-meta-label';
+            k.textContent = item.label || '';
+            const v = document.createElement('span');
+            v.className = 'dd-confirm-meta-val';
+            v.textContent = item.value || '';
+            row.appendChild(k);
+            row.appendChild(v);
+            metaEl.appendChild(row);
+          });
+          metaEl.style.display = 'block';
+        } else if (typeof opts.details === 'string' && opts.details.trim()) {
+          metaEl.textContent = opts.details;
+          metaEl.style.display = 'block';
+        } else {
+          metaEl.style.display = 'none';
+        }
+
+        cancelBtn.textContent = opts.cancelText || 'CANCEL';
+        acceptBtn.textContent = opts.confirmText || 'CONFIRM & APPLY';
+        acceptBtn.className = toneCfg.btnClass;
+
+        modal.style.display = 'flex';
+        acceptBtn.focus();
+
+        return new Promise(function(resolve) {
+          activeResolve = resolve;
+        });
+      };
+
+      window.ddToast = function(message, type, duration) {
+        if (!toastContainer) return;
+        const kind = ['success', 'error', 'warning', 'info'].includes(type) ? type : 'info';
+        const labelMap = { success: 'DONE', error: 'ERROR', warning: 'NOTICE', info: 'INFO' };
+        const chipMap = { success: 'pass', error: 'fail', warning: 'medium', info: 'low' };
+
+        const toast = document.createElement('div');
+        toast.className = 'dd-toast ' + kind;
+
+        const left = document.createElement('div');
+        left.style.display = 'flex';
+        left.style.flexDirection = 'column';
+        left.style.gap = '4px';
+
+        const chip = document.createElement('span');
+        chip.className = 'chip ' + chipMap[kind];
+        chip.style.fontSize = '10px';
+        chip.style.alignSelf = 'flex-start';
+        chip.textContent = labelMap[kind];
+
+        const body = document.createElement('div');
+        body.className = 'dd-toast-body';
+        body.textContent = String(message || '');
+
+        left.appendChild(chip);
+        left.appendChild(body);
+
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'dd-toast-close';
+        close.setAttribute('aria-label', 'Dismiss notification');
+        close.textContent = '✕';
+        close.addEventListener('click', function() { toast.remove(); });
+
+        toast.appendChild(left);
+        toast.appendChild(close);
+        toastContainer.appendChild(toast);
+
+        const ttl = typeof duration === 'number' ? duration : (kind === 'error' ? 6000 : 4000);
+        if (ttl > 0) {
+          setTimeout(function() { if (toast.parentNode) toast.remove(); }, ttl);
+        }
+      };
+
+      window.ddToastAndReload = function(message, type, redirectUrl) {
+        try {
+          sessionStorage.setItem('dd_pending_toast', JSON.stringify({
+            message: message,
+            type: type || 'success'
+          }));
+        } catch (err) {
+          console.warn('Could not persist toast across reload:', err);
+        }
+        if (redirectUrl) {
+          window.location.href = redirectUrl;
+        } else {
+          window.location.reload();
+        }
+      };
+
+      window.ddCopyText = async function(text, successMessage) {
+        try {
+          await navigator.clipboard.writeText(text);
+          window.ddToast(successMessage || 'Copied to clipboard!', 'success');
+        } catch (err) {
+          window.ddToast('Unable to copy automatically: ' + err.message, 'warning');
+        }
+      };
+
+      window.ddConfirmAndApply = async function(cfg) {
+        const confirmed = await window.ddConfirm(cfg.confirm);
+        if (!confirmed) return false;
+        try {
+          const res = await fetch(cfg.url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(cfg.payload || {})
+          });
+          const data = await res.json();
+          if (res.ok && data.status === 'success') {
+            window.ddToastAndReload(data.message || 'Remediation applied.', 'success');
+            return true;
+          }
+          window.ddToast('Error: ' + (data.detail || data.message || cfg.fallbackError || 'Action failed'), 'error');
+        } catch (err) {
+          window.ddToast('Network error: ' + err.message, 'error');
+        }
+        return false;
+      };
+
+      document.addEventListener('DOMContentLoaded', function() {
+        try {
+          const raw = sessionStorage.getItem('dd_pending_toast');
+          if (raw) {
+            sessionStorage.removeItem('dd_pending_toast');
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.message) {
+              window.ddToast(parsed.message, parsed.type || 'success');
+            }
+          }
+        } catch (err) {
+          console.warn('Could not restore pending toast:', err);
+        }
+      });
+    })();
+  </script>
 </body>
 </html>
