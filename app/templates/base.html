@@ -22,17 +22,14 @@
         <span>❓</span> HOW IT WORKS
       </button>
 
-      {% if request.state.is_authenticated %}
-        {% if active_filename %}
-          <a href="/profile" class="btn secondary" style="padding: 6px 14px; min-height: 36px; font-size: 13px;">Overview</a>
-        {% endif %}
-        <a href="/bench" class="btn secondary" style="padding: 6px 14px; min-height: 36px; font-size: 13px;">Test Bench</a>
-        {% if active_filename %}
-          <a href="/" class="btn danger" style="padding: 6px 14px; min-height: 36px; font-size: 13px;">New File</a>
-        {% endif %}
-        <span class="chip pass" style="font-size: 11px; padding: 4px 8px;" title="Authenticated Project Member">&#128274; nareshkumar2501</span>
-        <a href="/logout" class="btn secondary" style="padding: 6px 12px; min-height: 36px; font-size: 13px;" title="Log out">Logout</a>
+      {% if active_filename %}
+        <a href="/profile" class="btn secondary" style="padding: 6px 14px; min-height: 36px; font-size: 13px;">Overview</a>
       {% endif %}
+      <a href="/bench" class="btn secondary" style="padding: 6px 14px; min-height: 36px; font-size: 13px;">Test Bench</a>
+      {% if active_filename %}
+        <a href="/" class="btn danger" style="padding: 6px 14px; min-height: 36px; font-size: 13px;">New File</a>
+      {% endif %}
+      <span class="chip pass" style="font-size: 11px; padding: 4px 8px;" title="Open Access Engine for All">🌐 PUBLIC ACCESS</span>
     </div>
   </header>
 

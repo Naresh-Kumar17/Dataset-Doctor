@@ -23,36 +23,32 @@ def test_public_health_check_no_auth_required():
     assert response.headers["X-Frame-Options"] == "DENY"
 
 
-def test_unauthenticated_request_redirects_to_login():
-    """Unauthenticated users attempting to access / are redirected to /login."""
+def test_unauthenticated_request_accesses_home_publicly():
+    """Public access mode: Unauthenticated users directly access / without login redirection."""
     fresh_client = TestClient(app)
     response = fresh_client.get("/", headers={"Accept": "text/html"}, follow_redirects=False)
+    assert response.status_code == 200
+    assert "DATASET DOCTOR" in response.text
+
+
+def test_login_get_redirects_to_home_seamlessly():
+    """Public access mode: Visiting /login redirects straight to home."""
+    fresh_client = TestClient(app)
+    response = fresh_client.get("/login", follow_redirects=False)
     assert response.status_code == 303
-    assert "/login" in response.headers["location"]
+    assert response.headers["location"] == "/"
 
 
-def test_login_invalid_credentials_rejected():
-    """Login with wrong credentials returns 401 with access denied banner."""
+def test_login_post_redirects_to_home_seamlessly():
+    """Public access mode: Submitting login credentials redirects straight to home."""
     fresh_client = TestClient(app)
     response = fresh_client.post(
         "/login",
-        data={"username": "wrong_user", "password": "wrong_password", "next_url": "/"},
-    )
-    assert response.status_code == 401
-    assert "ACCESS DENIED" in response.text
-
-
-def test_login_valid_credentials_succeeds_and_sets_cookie():
-    """Login with valid project credentials from configuration succeeds."""
-    fresh_client = TestClient(app)
-    response = fresh_client.post(
-        "/login",
-        data={"username": AUTH_USERNAME, "password": AUTH_PASSWORD, "next_url": "/"},
+        data={"username": "any_user", "password": "any_password", "next_url": "/"},
         follow_redirects=False,
     )
     assert response.status_code == 303
     assert response.headers["location"] == "/"
-    assert AUTH_COOKIE_NAME in response.cookies
 
 
 @pytest.fixture
@@ -179,10 +175,10 @@ def test_upload_header_only_file_returns_friendly_error(auth_client):
     assert "zero data rows" in response.text
 
 
-def test_logout_clears_cookie(auth_client):
+def test_logout_redirects_to_home(auth_client):
     response = auth_client.get("/logout", follow_redirects=False)
     assert response.status_code == 303
-    assert response.headers["location"] == "/login"
+    assert response.headers["location"] == "/"
 
 
 def test_lock_target_unsupervised_mode(auth_client):
@@ -364,21 +360,19 @@ def test_explainability_module_page(auth_client):
 
 
 def test_guest_login_route():
-    """Verify 1-click guest login logs in without credentials and redirects to home."""
+    """Verify 1-click guest login redirects to home in open access mode."""
     c = TestClient(app)
     response = c.post("/login/guest", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/"
-    assert AUTH_COOKIE_NAME in response.cookies
 
 
 def test_demo_route():
-    """Verify 1-click demo GET route logs in immediately and redirects to home."""
+    """Verify 1-click demo GET route redirects to home in open access mode."""
     c = TestClient(app)
     response = c.get("/demo", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/"
-    assert AUTH_COOKIE_NAME in response.cookies
 
 
 def test_sample_dataset_route_leakage(auth_client):

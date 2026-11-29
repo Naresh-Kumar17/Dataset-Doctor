@@ -54,15 +54,10 @@ app.add_middleware(
 )
 
 # -------------------------------------------------------------------------
-# Security & Authentication Middleware
+# Security & Open Access Middleware (Authentication Disabled - Public for All)
 # -------------------------------------------------------------------------
-PUBLIC_EXACT_PATHS = {"/login", "/login/guest", "/demo", "/logout", "/health"}
-PUBLIC_PREFIXES = ("/static",)
-
-
-class SecurityAndAuthMiddleware(BaseHTTPMiddleware):
+class SecurityMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        path = request.url.path
         client_ip = get_client_ip(request)
 
         # 1. Global IP Rate Limiting Check
@@ -74,25 +69,8 @@ class SecurityAndAuthMiddleware(BaseHTTPMiddleware):
                 headers={"Retry-After": str(retry_after)},
             )
 
-        # 2. Authentication Check
-        authenticated = is_authenticated(request)
-        request.state.is_authenticated = authenticated
-
-        is_public = path in PUBLIC_EXACT_PATHS or any(path.startswith(prefix) for prefix in PUBLIC_PREFIXES)
-
-        if not is_public and not authenticated:
-            # Check if this is an API/JSON request or browser navigation
-            accept = request.headers.get("accept", "")
-            is_browser = "text/html" in accept
-
-            if is_browser:
-                next_param = f"?next={path}" if path not in ("/", "") else ""
-                return RedirectResponse(url=f"/login{next_param}", status_code=303)
-            else:
-                return JSONResponse(
-                    status_code=401,
-                    content={"error": "Authentication required. Please log in.", "login_url": "/login"},
-                )
+        # 2. Open Public Access: Mark all requests as authenticated and accessible
+        request.state.is_authenticated = True
 
         # 3. Process Request
         response = await call_next(request)
@@ -117,7 +95,8 @@ class SecurityAndAuthMiddleware(BaseHTTPMiddleware):
         return response
 
 
-app.add_middleware(SecurityAndAuthMiddleware)
+SecurityAndAuthMiddleware = SecurityMiddleware
+app.add_middleware(SecurityMiddleware)
 
 # -------------------------------------------------------------------------
 # Global Exception Handler (Hides stack traces and internals)
