@@ -116,17 +116,34 @@ class DataQualityAssessor:
                 "leakage": leakage_issues,
             }
 
-        # 2. Check resolved issues via decisions
+        # 2. Check resolved issues via decisions (supports both Decision objects and dicts)
         decisions_list = decisions or []
         resolved_keys = set()
         for dec in decisions_list:
-            if dec.option_id not in ("leave", "skip"):
-                resolved_keys.add((dec.issue_id, dec.column))
-                resolved_keys.add((dec.issue_id, None))
-                if dec.issue_id.startswith("leak"):
-                    resolved_keys.add(("leakage", dec.column))
-                if dec.issue_id.startswith("null"):
-                    resolved_keys.add(("nulls", dec.column))
+            if isinstance(dec, dict):
+                opt_id = dec.get("option_id")
+                iss_id = str(dec.get("issue_id") or "")
+                col = dec.get("column")
+            else:
+                opt_id = getattr(dec, "option_id", None)
+                iss_id = str(getattr(dec, "issue_id", None) or "")
+                col = getattr(dec, "column", None)
+
+            if opt_id not in ("leave", "skip"):
+                resolved_keys.add((iss_id, col))
+                resolved_keys.add((iss_id, None))
+                if iss_id.startswith("leak"):
+                    resolved_keys.add(("leakage", col))
+                if iss_id.startswith("null"):
+                    resolved_keys.add(("nulls", col))
+                if iss_id.startswith("dup"):
+                    resolved_keys.add(("duplicates", col))
+                if iss_id.startswith("type"):
+                    resolved_keys.add(("types", col))
+                if iss_id.startswith("outlier"):
+                    resolved_keys.add(("outliers", col))
+                if iss_id.startswith("imbalance"):
+                    resolved_keys.add(("imbalance", col))
 
         domain_titles = {
             "nulls": "Missing Values & Nulls",

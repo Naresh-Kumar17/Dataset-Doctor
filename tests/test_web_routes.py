@@ -617,5 +617,68 @@ def test_base_renders_how_it_works_tour_modal(auth_client):
     assert "Production Crash &amp; Drift Simulator" in resp.text or "Production Crash & Drift Simulator" in resp.text
 
 
+def test_quality_assessment_after_applying_recommendations_succeeds(auth_client):
+    """
+    Regression test: Verifies that after applying recommendations (which store dicts in session.decisions),
+    navigating back to /module/quality_assessment does not crash with AttributeError or 500 error.
+    """
+    # 1. Load chaotic dataset
+    load_resp = auth_client.get("/sample/chaos", follow_redirects=False)
+    assert load_resp.status_code == 303
+    if "session_id" in load_resp.cookies:
+        auth_client.cookies.set("session_id", load_resp.cookies["session_id"])
+
+    # 2. Apply individual recommendations across different modules
+    # Apply nulls fix on daily_billing_usd
+    null_resp = auth_client.post(
+        "/decide/apply",
+        json={"column": "daily_billing_usd", "option_id": "median", "params": {}, "decided_by": "user"},
+    )
+    assert null_resp.status_code == 200
+
+    # Apply duplicate fix
+    dup_resp = auth_client.post(
+        "/decide/duplicates/apply",
+        json={"option_id": "keep_first", "params": {}, "decided_by": "user"},
+    )
+    assert dup_resp.status_code == 200
+
+    # Apply leakage fix on target_clone_leak
+    leak_resp = auth_client.post(
+        "/decide/leakage/apply",
+        json={"column": "target_clone_leak", "option_id": "drop_column", "params": {}, "decided_by": "user"},
+    )
+    assert leak_resp.status_code == 200
+
+    # 3. Check health of dataset at /module/quality_assessment
+    qa_resp = auth_client.get("/module/quality_assessment")
+    assert qa_resp.status_code == 200
+    assert "DATA QUALITY SCORE & HEALTH GRADE" in qa_resp.text
+    assert "SERVER ERROR" not in qa_resp.text
+    assert "AN UNEXPECTED ERROR OCCURRED" not in qa_resp.text
+
+
+def test_quality_assessment_after_cure_all_succeeds(auth_client):
+    """
+    Regression test: Verifies that after 1-Click Prescribe & Cure All,
+    navigating back to /module/quality_assessment does not crash.
+    """
+    load_resp = auth_client.get("/sample/chaos", follow_redirects=False)
+    assert load_resp.status_code == 303
+    if "session_id" in load_resp.cookies:
+        auth_client.cookies.set("session_id", load_resp.cookies["session_id"])
+
+    # Run Cure All
+    cure_resp = auth_client.post("/decide/cure_all")
+    assert cure_resp.status_code == 200
+
+    # View Quality Assessment
+    qa_resp = auth_client.get("/module/quality_assessment")
+    assert qa_resp.status_code == 200
+    assert "DATA QUALITY SCORE & HEALTH GRADE" in qa_resp.text
+    assert "SERVER ERROR" not in qa_resp.text
+
+
+
 
 

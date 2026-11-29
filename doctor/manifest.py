@@ -159,11 +159,11 @@ class ManifestGenerator:
             for idx, dec in enumerate(pipeline.decisions):
                 decision_log.append({
                     "step_id": idx + 1,
-                    "issue_id": dec.issue_id,
-                    "column": dec.column,
-                    "option_id": dec.option_id,
-                    "params": getattr(dec, "params", {}),
-                    "decided_by": getattr(dec, "decided_by", "system"),
+                    "issue_id": dec.get("issue_id", "remediation") if isinstance(dec, dict) else getattr(dec, "issue_id", "remediation"),
+                    "column": dec.get("column") if isinstance(dec, dict) else getattr(dec, "column", None),
+                    "option_id": dec.get("option_id", "applied") if isinstance(dec, dict) else getattr(dec, "option_id", "applied"),
+                    "params": dec.get("params", {}) if isinstance(dec, dict) else getattr(dec, "params", {}),
+                    "decided_by": dec.get("decided_by", "system") if isinstance(dec, dict) else getattr(dec, "decided_by", "system"),
                 })
 
         clean_tr_hash = compute_dataframe_hash(clean_train_df)

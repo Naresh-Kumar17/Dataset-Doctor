@@ -264,6 +264,7 @@ def apply_decision(req: ApplyDecisionRequest, request: Request):
     if session:
         session.df = df_transformed
         session.decisions.append({
+            "issue_id": "nulls",
             "column": col,
             "option_id": req.option_id,
             "params": params,

@@ -2,10 +2,13 @@
 Diagnostic module routes for Dataset Doctor.
 Renders individual issue module status, detection results, and advisor cards.
 """
+import logging
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
+
+logger = logging.getLogger("dataset_doctor.issues")
 
 from doctor.registry import get_all_modules, get_module
 from doctor.base import DetectionContext
@@ -438,10 +441,15 @@ def get_module_page(module_id: str, request: Request):
     elif module_id == "quality_assessment" and df is not None:
         try:
             from doctor.quality import DataQualityAssessor
-            from doctor.ai_consultant import AIConsultant
             assessor = DataQualityAssessor()
             decisions = session.decisions if (session and hasattr(session, "decisions")) else None
             quality_report = assessor.assess(df, target_column=target_col, task_type=task_type, decisions=decisions)
+        except Exception:
+            logger.exception("Error in quality_assessment")
+            quality_report = None
+
+        try:
+            from doctor.ai_consultant import AIConsultant
             consultant = AIConsultant()
             profile_dict = session.profile if session else None
             ai_consultation = consultant.consult(
@@ -452,8 +460,7 @@ def get_module_page(module_id: str, request: Request):
                 provider="offline",
             )
         except Exception:
-            logger.exception("Error in quality_assessment / ai_consultation")
-            quality_report = None
+            logger.exception("Error in ai_consultation")
             ai_consultation = None
 
     elif module_id == "multi_model" and df is not None:
