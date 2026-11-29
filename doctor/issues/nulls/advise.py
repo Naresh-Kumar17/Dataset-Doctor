@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 import numpy as np
 import pandas as pd
 from doctor.base import Advisor, Decision, DetectionContext, Issue, Option, Recommendation
+from doctor.evaluate import Preprocessor, optimal_n_jobs
 from doctor.issues.nulls.fix import NullFixer
 
 SIMPLICITY_ORDER = {
@@ -58,14 +59,14 @@ class NullAdvisor(Advisor):
         if "leave" not in options_to_test:
             options_to_test.append("leave")
 
-        # 2. Measurement via Cross-Validation on train_df
+        # 2. Measurement via Cross-Validation on train_df (only needed when train_df >= 500 rows)
         can_measure = (
             measure
             and target is not None
             and target in train_df.columns
             and col in train_df.columns
             and col != target
-            and len(train_df) >= 20
+            and len(train_df) >= 500
         )
 
         measured_options: List[Option] = []
@@ -278,13 +279,14 @@ class NullAdvisor(Advisor):
                     # Numeric/categorical simple encode for model
                     X_tr_enc, X_val_enc = self._fast_encode(X_tr, X_val)
 
+                    n_jobs_val = optimal_n_jobs(len(X_tr_enc))
                     if is_classification:
-                        clf = RandomForestClassifier(n_estimators=40, max_depth=8, random_state=random_seed, n_jobs=-1)
+                        clf = RandomForestClassifier(n_estimators=40, max_depth=8, random_state=random_seed, n_jobs=n_jobs_val)
                         clf.fit(X_tr_enc, y_tr)
                         preds = clf.predict(X_val_enc)
                         score = float(f1_score(y_val, preds, average="macro", zero_division=0))
                     else:
-                        reg = RandomForestRegressor(n_estimators=40, max_depth=8, random_state=random_seed, n_jobs=-1)
+                        reg = RandomForestRegressor(n_estimators=40, max_depth=8, random_state=random_seed, n_jobs=n_jobs_val)
                         reg.fit(X_tr_enc, y_tr)
                         preds = reg.predict(X_val_enc)
                         score = float(r2_score(y_val, preds))
@@ -377,29 +379,9 @@ class NullAdvisor(Advisor):
         return best.id, reason, "clear"
 
     def _fast_encode(self, X_train: pd.DataFrame, X_val: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
-        """Simple fast encoder for CV measurement."""
-        X_tr = X_train.copy()
-        X_v = X_val.copy()
-
-        num_cols = [c for c in X_tr.columns if pd.api.types.is_numeric_dtype(X_tr[c])]
-        cat_cols = [c for c in X_tr.columns if c not in num_cols]
-
-        for col in num_cols:
-            med = float(X_tr[col].median()) if not X_tr[col].dropna().empty else 0.0
-            X_tr[col] = X_tr[col].fillna(med)
-            X_v[col] = X_v[col].fillna(med)
-
-        for col in cat_cols:
-            X_tr[col] = X_tr[col].fillna("__MISSING__").astype(str)
-            X_v[col] = X_v[col].fillna("__MISSING__").astype(str)
-
-        if cat_cols:
-            X_tr_enc = pd.get_dummies(X_tr, columns=cat_cols, drop_first=True)
-            X_v_enc = pd.get_dummies(X_v, columns=cat_cols, drop_first=True)
-            X_v_enc = X_v_enc.reindex(columns=X_tr_enc.columns, fill_value=0)
-            return X_tr_enc, X_v_enc
-
-        return X_tr, X_v
+        """Simple fast encoder for CV measurement, guarding high cardinality and NaNs."""
+        prep = Preprocessor(max_categories=25, impute_strategy="median")
+        return prep.fit_transform(X_train), prep.transform(X_val)
 
     def _get_option_label(self, opt_id: str) -> str:
         labels = {

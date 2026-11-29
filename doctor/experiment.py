@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier
 from sklearn.metrics import (
@@ -23,6 +25,7 @@ from sklearn.metrics import (
     roc_auc_score,
     average_precision_score,
 )
+from doctor.evaluate import Preprocessor, optimal_n_jobs
 
 
 @dataclass
@@ -66,28 +69,52 @@ class MultiModelExperiment:
         train_df: pd.DataFrame,
         test_df: pd.DataFrame,
         target_column: str,
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[str]]:
-        X_train_raw = train_df.drop(columns=[target_column])
-        y_train = train_df[target_column].values
-        X_test_raw = test_df.drop(columns=[target_column])
-        y_test = test_df[target_column].values
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[str], int]:
+        if not target_column or target_column not in train_df.columns or target_column not in test_df.columns:
+            raise ValueError(f"Target column '{target_column}' not found in dataset.")
 
-        # Simple robust encoding: convert categoricals using pandas get_dummies aligned
-        X_combined = pd.concat([X_train_raw, X_test_raw], axis=0)
-        # Select numeric and categorical
-        X_encoded = pd.get_dummies(X_combined, drop_first=True)
-        # Fill any remaining NaNs with column median/mode for training safety
-        for col in X_encoded.columns:
-            if X_encoded[col].isna().any():
-                fill_val = X_encoded[col].median() if pd.api.types.is_numeric_dtype(X_encoded[col]) else 0
-                X_encoded[col] = X_encoded[col].fillna(fill_val)
+        tr_clean = train_df.dropna(subset=[target_column])
+        te_clean = test_df.dropna(subset=[target_column])
+        if len(tr_clean) < 10 or len(te_clean) < 2:
+            raise ValueError("Insufficient non-null target rows for multi-model training.")
 
-        n_train = len(train_df)
-        X_train = X_encoded.iloc[:n_train].values
-        X_test = X_encoded.iloc[n_train:].values
-        feature_names = list(X_encoded.columns)
+        y_tr_series = tr_clean[target_column]
+        y_te_series = te_clean[target_column]
 
-        return X_train, y_train, X_test, y_test, feature_names
+        n_unique = int(y_tr_series.nunique())
+        if n_unique < 2:
+            raise ValueError("At least 2 distinct target classes are required for classification comparison.")
+        if n_unique > 20 and pd.api.types.is_numeric_dtype(y_tr_series):
+            raise ValueError("Continuous regression target detected; multi-model classifier matrix requires discrete classes.")
+
+        # Encode non-binary or string targets safely (preserve {0, 1} as integer)
+        le = LabelEncoder()
+        y_combined = pd.concat([y_tr_series, y_te_series], axis=0)
+        if set(y_combined.unique()).issubset({0, 1, 0.0, 1.0}):
+            y_train = y_tr_series.astype(int).values
+            y_test = y_te_series.astype(int).values
+        else:
+            le.fit(y_combined.astype(str))
+            y_train = le.transform(y_tr_series.astype(str))
+            y_test = le.transform(y_te_series.astype(str))
+
+        X_train_raw = tr_clean.drop(columns=[target_column])
+        X_test_raw = te_clean.drop(columns=[target_column])
+        if X_train_raw.shape[1] == 0:
+            raise ValueError("No feature columns remaining after dropping target.")
+
+        prep = Preprocessor(max_categories=25, impute_strategy="median")
+        X_train_df = prep.fit_transform(X_train_raw)
+        X_test_df = prep.transform(X_test_raw)
+
+        return (
+            X_train_df.values,
+            y_train,
+            X_test_df.values,
+            y_test,
+            prep.encoded_columns,
+            int(len(np.unique(y_train))),
+        )
 
     def run_experiment(
         self,
@@ -95,13 +122,15 @@ class MultiModelExperiment:
         test_df: pd.DataFrame,
         target_column: str,
     ) -> ExperimentComparison:
-        X_train, y_train, X_test, y_test, feat_cols = self._prepare_data(train_df, test_df, target_column)
+        X_train, y_train, X_test, y_test, feat_cols, n_classes = self._prepare_data(train_df, test_df, target_column)
+        n_jobs_val = optimal_n_jobs(len(X_train))
+        avg_mode = "binary" if n_classes == 2 else "weighted"
 
         models = [
-            ("Logistic Regression", "linear", LogisticRegression(max_iter=1000, random_state=self.random_seed)),
+            ("Logistic Regression", "linear", make_pipeline(StandardScaler(), LogisticRegression(max_iter=500, random_state=self.random_seed))),
             ("Decision Tree", "tree", DecisionTreeClassifier(max_depth=5, random_state=self.random_seed)),
-            ("Random Forest", "ensemble", RandomForestClassifier(n_estimators=50, max_depth=5, random_state=self.random_seed)),
-            ("Gradient Boosting", "boosting", HistGradientBoostingClassifier(max_iter=50, random_state=self.random_seed)),
+            ("Random Forest", "ensemble", RandomForestClassifier(n_estimators=40, max_depth=5, random_state=self.random_seed, n_jobs=n_jobs_val)),
+            ("Gradient Boosting", "boosting", HistGradientBoostingClassifier(max_iter=40, random_state=self.random_seed)),
         ]
 
         results = []
@@ -117,17 +146,16 @@ class MultiModelExperiment:
             train_acc = float(accuracy_score(y_train, train_preds))
             test_acc = float(accuracy_score(y_test, test_preds))
 
-            # Minority class is assumed label 1 for binary
-            train_f1 = float(f1_score(y_train, train_preds, zero_division=0))
-            test_f1 = float(f1_score(y_test, test_preds, zero_division=0))
+            train_f1 = float(f1_score(y_train, train_preds, average=avg_mode, zero_division=0))
+            test_f1 = float(f1_score(y_test, test_preds, average=avg_mode, zero_division=0))
 
             test_bal_acc = float(balanced_accuracy_score(y_test, test_preds))
-            test_prec = float(precision_score(y_test, test_preds, zero_division=0))
-            test_rec = float(recall_score(y_test, test_preds, zero_division=0))
+            test_prec = float(precision_score(y_test, test_preds, average=avg_mode, zero_division=0))
+            test_rec = float(recall_score(y_test, test_preds, average=avg_mode, zero_division=0))
 
             test_roc_auc = None
             test_pr_auc = None
-            if hasattr(model, "predict_proba"):
+            if hasattr(model, "predict_proba") and n_classes == 2:
                 try:
                     probs = model.predict_proba(X_test)[:, 1]
                     test_roc_auc = float(roc_auc_score(y_test, probs))

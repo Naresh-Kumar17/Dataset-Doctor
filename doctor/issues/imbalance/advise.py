@@ -15,6 +15,7 @@ from sklearn.model_selection import StratifiedKFold
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, precision_recall_curve, auc
 
 from doctor.base import Advisor, Decision, DetectionContext, Issue, Option, Recommendation
+from doctor.evaluate import Preprocessor, optimal_n_jobs
 from doctor.issues.imbalance.fix import ImbalanceFixer, HAS_IMBLEARN
 
 IMBALANCE_SIMPLICITY = {
@@ -162,17 +163,13 @@ class ImbalanceAdvisor(Advisor):
         minority_class: Any,
         random_seed: int = 42,
     ) -> List[Option]:
-        # Simple leak-free numeric preprocessing for CV folds
+        # Safe leak-free preprocessing for CV folds
         X_raw = train_df.drop(columns=[target_col])
         y_raw = train_df[target_col]
 
-        # One-hot encode categoricals for evaluation
-        X_encoded = pd.get_dummies(X_raw, drop_first=True)
-        # Fill NaNs with medians
-        for c in X_encoded.columns:
-            if pd.api.types.is_numeric_dtype(X_encoded[c]):
-                med = float(X_encoded[c].median()) if not X_encoded[c].dropna().empty else 0.0
-                X_encoded[c] = X_encoded[c].fillna(med)
+        prep = Preprocessor(max_categories=25, impute_strategy="median")
+        X_encoded = prep.fit_transform(X_raw)
+        n_jobs_val = optimal_n_jobs(len(train_df))
 
         # Standardize binary target: minority class = 1, others = 0 if binary
         is_binary = y_raw.nunique() == 2
@@ -209,7 +206,7 @@ class ImbalanceAdvisor(Advisor):
                         pass
 
                 # Fast RandomForest for advisor CV
-                clf = RandomForestClassifier(n_estimators=50, class_weight=cw, random_state=random_seed, n_jobs=-1)
+                clf = RandomForestClassifier(n_estimators=50, class_weight=cw, random_state=random_seed, n_jobs=n_jobs_val)
                 clf.fit(X_tr, y_tr)
                 y_pred = clf.predict(X_val)
 

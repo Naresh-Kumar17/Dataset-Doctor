@@ -11,12 +11,12 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import balanced_accuracy_score, f1_score
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.metrics import balanced_accuracy_score, f1_score, r2_score
 from sklearn.model_selection import StratifiedShuffleSplit, ShuffleSplit
 from sklearn.utils.validation import check_is_fitted
 
-from doctor.evaluate import Preprocessor
+from doctor.evaluate import Preprocessor, optimal_n_jobs
 
 NON_CAUSAL_DISCLOSURE = (
     "⚠️ PREDICTIVE IMPORTANCE ≠ REAL-WORLD CAUSATION: High feature attribution indicates strong "
@@ -76,28 +76,33 @@ class ModelExplainer:
         """
         if train_df is None or train_df.empty:
             raise ValueError("train_df is required and cannot be empty.")
-        if target_column not in train_df.columns:
+        if not target_column or target_column not in train_df.columns:
             raise ValueError(f"Target column '{target_column}' not found in train_df.")
+
+        clean_train = train_df.dropna(subset=[target_column])
+        if len(clean_train) < 10 or clean_train.shape[1] < 2:
+            raise ValueError("Insufficient non-null target rows or feature columns for explainability.")
 
         # 1. Carve validation partition strictly from train_df if val_df is not provided
         if val_df is None:
-            y_all = train_df[target_column].values
-            # Check if classification with at least 2 samples per class
+            y_all = clean_train[target_column].values
             classes, counts = np.unique(y_all, return_counts=True)
-            if len(classes) >= 2 and np.min(counts) >= 2:
+            is_regression = bool(len(classes) > 20 and pd.api.types.is_numeric_dtype(clean_train[target_column]))
+            if not is_regression and len(classes) >= 2 and np.min(counts) >= 2:
                 splitter = StratifiedShuffleSplit(n_splits=1, test_size=0.25, random_state=self.random_state)
             else:
                 splitter = ShuffleSplit(n_splits=1, test_size=0.25, random_state=self.random_state)
 
-            train_idx, val_idx = next(splitter.split(train_df, y_all))
-            sub_train = train_df.iloc[train_idx].copy()
-            sub_val = train_df.iloc[val_idx].copy()
+            train_idx, val_idx = next(splitter.split(clean_train, y_all))
+            sub_train = clean_train.iloc[train_idx].copy()
+            sub_val = clean_train.iloc[val_idx].copy()
         else:
-            sub_train = train_df.copy()
-            sub_val = val_df.copy()
+            sub_train = clean_train.copy()
+            sub_val = val_df.dropna(subset=[target_column]).copy()
+            is_regression = bool(sub_train[target_column].nunique() > 20 and pd.api.types.is_numeric_dtype(sub_train[target_column]))
 
-        # 2. Fit leak-free preprocessor strictly on sub_train
-        prep = Preprocessor()
+        # 2. Fit leak-free preprocessor strictly on sub_train (caps extreme >120 text/ID explosions while preserving cardinality guard)
+        prep = Preprocessor(max_categories=120)
         X_tr_raw = sub_train.drop(columns=[target_column])
         y_tr = sub_train[target_column].values
         X_tr_enc = prep.fit_transform(X_tr_raw)
@@ -107,9 +112,14 @@ class ModelExplainer:
         X_val_enc = prep.transform(X_val_raw)
 
         # 3. Model initialization and fitting
-        model_name = "RandomForestClassifier"
+        n_jobs_val = optimal_n_jobs(len(sub_train))
         if model is None:
-            model = RandomForestClassifier(n_estimators=40, max_depth=6, random_state=self.random_state)
+            if is_regression:
+                model_name = "RandomForestRegressor"
+                model = RandomForestRegressor(n_estimators=40, max_depth=6, random_state=self.random_state, n_jobs=n_jobs_val)
+            else:
+                model_name = "RandomForestClassifier"
+                model = RandomForestClassifier(n_estimators=40, max_depth=6, random_state=self.random_state, n_jobs=n_jobs_val)
             model.fit(X_tr_enc.values, y_tr)
         else:
             model_name = type(model).__name__
@@ -120,7 +130,9 @@ class ModelExplainer:
 
         # 4. Measure baseline score on validation partition
         preds_val = model.predict(X_val_enc.values)
-        if scoring_metric == "f1":
+        if is_regression:
+            baseline_score = float(r2_score(y_val, preds_val))
+        elif scoring_metric == "f1":
             baseline_score = float(f1_score(y_val, preds_val, average="weighted", zero_division=0))
         else:
             baseline_score = float(balanced_accuracy_score(y_val, preds_val))
@@ -154,29 +166,40 @@ class ModelExplainer:
             for col in native_map:
                 native_map[col] = float(native_map[col] / tot_native)
 
-        # 6. Compute permutation importance on validation partition
+        # 6. Compute permutation importance on validation partition (fast vectorized NumPy block permutation)
         features_attribution: List[FeatureAttribution] = []
         features_to_prune: List[str] = []
         high_cardinality_warnings: List[str] = []
 
+        base_val_arr = X_val_enc.to_numpy(dtype=float, copy=True)
+        n_val_rows = len(base_val_arr)
+        col_indices_map: Dict[str, List[int]] = {}
         for col in orig_features:
-            cardinality = int(train_df[col].nunique())
+            if col in prep.numeric_cols:
+                col_indices_map[col] = [encoded_cols.index(col)] if col in encoded_cols else []
+            else:
+                prefix = f"{col}_"
+                col_indices_map[col] = [i for i, name in enumerate(encoded_cols) if name.startswith(prefix)]
+
+        for col in orig_features:
+            cardinality = int(clean_train[col].nunique())
             drops: List[float] = []
-            is_numeric = col in prep.numeric_cols
+            target_col_indices = col_indices_map.get(col, [])
 
             for rep in range(self.n_repeats):
                 rng = np.random.RandomState(self.random_state + rep * 17)
-                if is_numeric and col in prep.encoded_columns:
-                    val_perm_enc = X_val_enc.copy()
-                    val_perm_enc[col] = rng.permutation(val_perm_enc[col].values)
-                    preds_perm = model.predict(val_perm_enc.values)
-                else:
-                    val_perm = X_val_raw.copy()
-                    val_perm[col] = rng.permutation(val_perm[col].values)
-                    X_val_shuffled_enc = prep.transform(val_perm)
-                    preds_perm = model.predict(X_val_shuffled_enc.values)
+                if not target_col_indices:
+                    drops.append(0.0)
+                    continue
 
-                if scoring_metric == "f1":
+                perm_arr = base_val_arr.copy()
+                perm_idx = rng.permutation(n_val_rows)
+                perm_arr[:, target_col_indices] = base_val_arr[perm_idx][:, target_col_indices]
+                preds_perm = model.predict(perm_arr)
+
+                if is_regression:
+                    score_perm = float(r2_score(y_val, preds_perm))
+                elif scoring_metric == "f1":
                     score_perm = float(f1_score(y_val, preds_perm, average="weighted", zero_division=0))
                 else:
                     score_perm = float(balanced_accuracy_score(y_val, preds_perm))

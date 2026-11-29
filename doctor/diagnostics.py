@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 from sklearn.metrics import confusion_matrix
+from doctor.evaluate import Preprocessor
 
 
 @dataclass
@@ -56,22 +57,20 @@ class ModelErrorAnalyzer:
         target_column: str,
         feature_columns: Optional[List[str]] = None,
     ) -> ErrorProfile:
-        X_test_raw = test_df.drop(columns=[target_column])
-        y_test = test_df[target_column].values
+        df_clean = test_df.dropna(subset=[target_column]).reset_index(drop=True)
+        if df_clean.empty:
+            raise ValueError("No valid non-null target rows available for error analysis.")
 
-        # Encode features aligned with training
-        X_encoded = pd.get_dummies(X_test_raw, drop_first=True)
-        for col in X_encoded.columns:
-            if X_encoded[col].isna().any():
-                X_encoded[col] = X_encoded[col].fillna(0)
+        X_test_raw = df_clean.drop(columns=[target_column])
+        y_test = df_clean[target_column].values
+
+        # Encode features aligned with training (guarding high-cardinality and all-NaN columns)
+        prep = Preprocessor(max_categories=25, impute_strategy="zero")
+        X_encoded = prep.fit_transform(X_test_raw)
 
         # Align columns if feature_columns is provided
         if feature_columns:
-            missing_cols = [c for c in feature_columns if c not in X_encoded.columns]
-            if missing_cols:
-                missing_df = pd.DataFrame(0, index=X_encoded.index, columns=missing_cols)
-                X_encoded = pd.concat([X_encoded, missing_df], axis=1)
-            X_encoded = X_encoded[feature_columns]
+            X_encoded = X_encoded.reindex(columns=feature_columns, fill_value=0.0).fillna(0.0)
 
         X_test = X_encoded.values
 
@@ -105,7 +104,7 @@ class ModelErrorAnalyzer:
 
         top_fps = []
         for idx in fp_sorted:
-            row_dict = test_df.iloc[idx].to_dict()
+            row_dict = df_clean.iloc[idx].to_dict()
             row_dict["_predicted_prob"] = round(float(probs[idx]), 4)
             row_dict["_error_type"] = "False Positive"
             top_fps.append(row_dict)
@@ -116,7 +115,7 @@ class ModelErrorAnalyzer:
 
         top_fns = []
         for idx in fn_sorted:
-            row_dict = test_df.iloc[idx].to_dict()
+            row_dict = df_clean.iloc[idx].to_dict()
             row_dict["_predicted_prob"] = round(float(probs[idx]), 4)
             row_dict["_error_type"] = "False Negative"
             top_fns.append(row_dict)
@@ -126,20 +125,20 @@ class ModelErrorAnalyzer:
         blind_spots: List[SliceError] = []
 
         cat_cols = [
-            c for c in test_df.columns
+            c for c in df_clean.columns
             if c != target_column and (
-                pd.api.types.is_string_dtype(test_df[c].dtype)
-                or isinstance(test_df[c].dtype, pd.CategoricalDtype)
-                or test_df[c].dtype == object
-                or isinstance(test_df[c].dtype, pd.StringDtype)
-                or (not pd.api.types.is_float_dtype(test_df[c].dtype) and test_df[c].nunique() <= 15)
+                pd.api.types.is_string_dtype(df_clean[c].dtype)
+                or isinstance(df_clean[c].dtype, pd.CategoricalDtype)
+                or df_clean[c].dtype == object
+                or isinstance(df_clean[c].dtype, pd.StringDtype)
+                or (not pd.api.types.is_float_dtype(df_clean[c].dtype) and df_clean[c].nunique() <= 15)
             )
+            and df_clean[c].nunique() <= 30
         ]
 
         for col in cat_cols:
-            for val, grp in test_df.groupby(col):
-                grp_indices = grp.index
-                pos_in_test = [test_df.index.get_loc(i) for i in grp_indices]
+            for val, grp in df_clean.groupby(col, observed=False):
+                pos_in_test = grp.index.to_numpy()
                 grp_errors = int(np.sum(error_mask[pos_in_test]))
                 grp_total = len(grp)
                 if grp_total >= 5:  # Minimum sample size for slice assessment

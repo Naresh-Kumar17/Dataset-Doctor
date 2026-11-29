@@ -13,8 +13,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, f1_score, balanced_accuracy_score
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.metrics import accuracy_score, r2_score
+from sklearn.preprocessing import LabelEncoder
+from doctor.evaluate import Preprocessor, optimal_n_jobs
 
 
 @dataclass
@@ -81,48 +83,78 @@ class ProductionStressSimulator:
     def __init__(self, random_seed: int = 42):
         self.random_seed = random_seed
 
-    def _prepare_matrix(
+    def _fit_baseline_and_prep(
         self,
         train_df: pd.DataFrame,
         test_df: pd.DataFrame,
         target_column: str,
         impute_strategy: str = "median",
-        expected_features: Optional[List[str]] = None,
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[str]]:
-        """Prepares aligned encoded numeric feature arrays strictly learning from train."""
-        X_train_raw = train_df.drop(columns=[target_column])
-        y_train = train_df[target_column].values
-        X_test_raw = test_df.drop(columns=[target_column])
-        y_test = test_df[target_column].values
+    ) -> Dict[str, Any]:
+        """Validates data, fits Preprocessor + model strictly on train, and computes normal test score."""
+        if not target_column or target_column not in train_df.columns or target_column not in test_df.columns:
+            raise ValueError(f"Target column '{target_column}' not found in dataset.")
 
-        # Encode train dummies
-        X_tr = pd.get_dummies(X_train_raw, drop_first=True)
-        feature_names = list(X_tr.columns) if expected_features is None else expected_features
+        tr_clean = train_df.dropna(subset=[target_column])
+        te_clean = test_df.dropna(subset=[target_column])
+        if len(tr_clean) < 10 or len(te_clean) < 2:
+            raise ValueError("Insufficient non-null rows to run crash simulation.")
 
-        # Align train if expected_features given
-        if expected_features:
-            missing_tr = [c for c in expected_features if c not in X_tr.columns]
-            if missing_tr:
-                X_tr = pd.concat([X_tr, pd.DataFrame(0, index=X_tr.index, columns=missing_tr)], axis=1)
-            X_tr = X_tr[expected_features]
+        X_tr_raw = tr_clean.drop(columns=[target_column])
+        X_te_raw = te_clean.drop(columns=[target_column])
+        if X_tr_raw.shape[1] == 0:
+            raise ValueError("No feature columns available for simulation.")
 
-        # Encode test dummies
-        X_te = pd.get_dummies(X_test_raw, drop_first=True)
-        # Align test to exact training features (novel unseen categories naturally evaluate to 0)
-        missing_te = [c for c in feature_names if c not in X_te.columns]
-        if missing_te:
-            X_te = pd.concat([X_te, pd.DataFrame(0, index=X_te.index, columns=missing_te)], axis=1)
-        X_te = X_te[feature_names]
+        y_tr_series = tr_clean[target_column]
+        y_te_series = te_clean[target_column]
+        is_regression = bool(pd.api.types.is_numeric_dtype(y_tr_series) and y_tr_series.nunique() > 20)
 
-        # Learn imputation statistics from train only
-        for col in feature_names:
-            fill_v = X_tr[col].median() if impute_strategy == "median" else 0.0
-            if X_tr[col].isna().any():
-                X_tr[col] = X_tr[col].fillna(fill_v)
-            if X_te[col].isna().any():
-                X_te[col] = X_te[col].fillna(fill_v)
+        le = None
+        if is_regression:
+            y_tr = y_tr_series.astype(float).values
+            y_te = y_te_series.astype(float).values
+        else:
+            if y_tr_series.nunique() < 2:
+                raise ValueError("At least 2 distinct target classes are required for crash simulation.")
+            if set(pd.concat([y_tr_series, y_te_series]).unique()).issubset({0, 1, 0.0, 1.0}):
+                y_tr = y_tr_series.astype(int).values
+                y_te = y_te_series.astype(int).values
+            else:
+                le = LabelEncoder()
+                le.fit(pd.concat([y_tr_series, y_te_series]).astype(str))
+                y_tr = le.transform(y_tr_series.astype(str))
+                y_te = le.transform(y_te_series.astype(str))
 
-        return X_tr.values, y_train, X_te.values, y_test, feature_names
+        prep = Preprocessor(max_categories=25, impute_strategy=impute_strategy)
+        X_tr_enc = prep.fit_transform(X_tr_raw)
+        X_te_enc = prep.transform(X_te_raw)
+
+        n_jobs_val = optimal_n_jobs(len(X_tr_enc))
+        if is_regression:
+            model = RandomForestRegressor(n_estimators=25, max_depth=5, random_state=self.random_seed, n_jobs=n_jobs_val)
+            model.fit(X_tr_enc.values, y_tr)
+            norm_acc = float(max(0.0, min(1.0, r2_score(y_te, model.predict(X_te_enc.values)))))
+        else:
+            model = RandomForestClassifier(n_estimators=25, max_depth=5, random_state=self.random_seed, n_jobs=n_jobs_val)
+            model.fit(X_tr_enc.values, y_tr)
+            norm_acc = float(accuracy_score(y_te, model.predict(X_te_enc.values)))
+
+        return {
+            "prep": prep,
+            "model": model,
+            "y_te": y_te,
+            "te_clean": te_clean,
+            "norm_acc": norm_acc,
+            "is_regression": is_regression,
+        }
+
+    def _score_stressed(self, state: Dict[str, Any], stressed_test_df: pd.DataFrame, target_column: str) -> float:
+        """Evaluates a pre-trained model on stressed test data cleanly."""
+        te_clean = stressed_test_df.dropna(subset=[target_column])
+        X_stress = state["prep"].transform(te_clean.drop(columns=[target_column])).values
+        preds = state["model"].predict(X_stress)
+        if state["is_regression"]:
+            return float(max(0.0, min(1.0, r2_score(state["y_te"], preds))))
+        return float(accuracy_score(state["y_te"], preds))
 
     def inject_covariate_drift(self, test_df: pd.DataFrame, target_column: str, drift_std_factor: float = 1.5) -> pd.DataFrame:
         """Injects continuous feature distribution drift (+1.5 std)."""
@@ -181,62 +213,57 @@ class ProductionStressSimulator:
         clean_train: pd.DataFrame,
         clean_test: pd.DataFrame,
         target_column: str,
+        raw_state: Optional[Dict[str, Any]] = None,
+        clean_state: Optional[Dict[str, Any]] = None,
     ) -> CrashSimulationResult:
         """Runs a single stress simulation vector and benchmarks Raw vs Remediated stability."""
-        # 1. Determine stress configuration & generate stressed test splits
-        if stress_id == "covariate_drift":
-            name = "Covariate Distribution Drift"
-            icon = "🌪️"
-            desc = "Continuous features shifted by +1.5σ (simulating seasonal drift, inflation, or sensor aging)."
-            raw_stressed_test = self.inject_covariate_drift(raw_test, target_column, 1.5)
-            clean_stressed_test = self.inject_covariate_drift(clean_test, target_column, 1.5)
-        elif stress_id == "outage_missingness":
-            name = "Upstream Outage Shock"
-            icon = "❓"
-            desc = "Sudden 25% missingness injected across features (simulating upstream ingestion pipeline failure)."
-            raw_stressed_test = self.inject_outage_missingness(raw_test, target_column, 0.25)
-            clean_stressed_test = self.inject_outage_missingness(clean_test, target_column, 0.25)
-        elif stress_id == "category_shock":
-            name = "Zero-Day Category Shock"
-            icon = "🔀"
-            desc = "20% novel unseen category tokens introduced (simulating new product lines or regional expansion)."
-            raw_stressed_test = self.inject_category_shock(raw_test, target_column, 0.20)
-            clean_stressed_test = self.inject_category_shock(clean_test, target_column, 0.20)
-        else:  # extreme_tail_surge
+        stress_configs = {
+            "covariate_drift": (
+                "Covariate Distribution Drift",
+                "🌪️",
+                "Continuous features shifted by +1.5σ (simulating seasonal drift, inflation, or sensor aging).",
+                lambda df_in: self.inject_covariate_drift(df_in, target_column, 1.5),
+            ),
+            "outage_missingness": (
+                "Upstream Outage Shock",
+                "❓",
+                "Sudden 25% missingness injected across features (simulating upstream ingestion pipeline failure).",
+                lambda df_in: self.inject_outage_missingness(df_in, target_column, 0.25),
+            ),
+            "category_shock": (
+                "Zero-Day Category Shock",
+                "🔀",
+                "20% novel unseen category tokens introduced (simulating new product lines or regional expansion).",
+                lambda df_in: self.inject_category_shock(df_in, target_column, 0.20),
+            ),
+            "extreme_tail_surge": (
+                "Adversarial Tail Surge",
+                "⚡",
+                "10x burst scaling injected into 10% of numeric cells (simulating sensor spikes or fraud bursts).",
+                lambda df_in: self.inject_extreme_tail_surge(df_in, target_column, 0.10),
+            ),
+        }
+        if stress_id not in stress_configs:
             stress_id = "extreme_tail_surge"
-            name = "Adversarial Tail Surge"
-            icon = "⚡"
-            desc = "10x burst scaling injected into 10% of numeric cells (simulating sensor spikes or fraud bursts)."
-            raw_stressed_test = self.inject_extreme_tail_surge(raw_test, target_column, 0.10)
-            clean_stressed_test = self.inject_extreme_tail_surge(clean_test, target_column, 0.10)
+        name, icon, desc, inject_fn = stress_configs[stress_id]
 
-        # 2. Train baseline model on raw data
-        X_tr_raw, y_tr_raw, X_te_raw_norm, y_te_raw, raw_feats = self._prepare_matrix(
-            raw_train, raw_test, target_column, impute_strategy="zero"
-        )
-        _, _, X_te_raw_stress, _, _ = self._prepare_matrix(
-            raw_train, raw_stressed_test, target_column, impute_strategy="zero", expected_features=raw_feats
-        )
-        model_raw = RandomForestClassifier(n_estimators=30, max_depth=5, random_state=self.random_seed)
-        model_raw.fit(X_tr_raw, y_tr_raw)
-        raw_norm_acc = float(accuracy_score(y_te_raw, model_raw.predict(X_te_raw_norm)))
-        raw_stress_acc = float(accuracy_score(y_te_raw, model_raw.predict(X_te_raw_stress)))
+        # 1. Fit or reuse pre-trained baseline and remediated pipelines
+        r_state = raw_state or self._fit_baseline_and_prep(raw_train, raw_test, target_column, impute_strategy="zero")
+        c_state = clean_state or self._fit_baseline_and_prep(clean_train, clean_test, target_column, impute_strategy="median")
+
+        # 2. Generate stressed test splits and evaluate degradation
+        raw_stressed_test = inject_fn(r_state["te_clean"])
+        clean_stressed_test = inject_fn(c_state["te_clean"])
+
+        raw_norm_acc = r_state["norm_acc"]
+        raw_stress_acc = self._score_stressed(r_state, raw_stressed_test, target_column)
         raw_drop_pct = float(max(0.0, (raw_norm_acc - raw_stress_acc) / max(0.01, raw_norm_acc) * 100))
 
-        # 3. Train remediated model on Dataset Doctor clean pipeline data
-        X_tr_cln, y_tr_cln, X_te_cln_norm, y_te_cln, cln_feats = self._prepare_matrix(
-            clean_train, clean_test, target_column, impute_strategy="median"
-        )
-        _, _, X_te_cln_stress, _, _ = self._prepare_matrix(
-            clean_train, clean_stressed_test, target_column, impute_strategy="median", expected_features=cln_feats
-        )
-        model_cln = RandomForestClassifier(n_estimators=30, max_depth=5, random_state=self.random_seed)
-        model_cln.fit(X_tr_cln, y_tr_cln)
-        cln_norm_acc = float(accuracy_score(y_te_cln, model_cln.predict(X_te_cln_norm)))
-        cln_stress_acc = float(accuracy_score(y_te_cln, model_cln.predict(X_te_cln_stress)))
+        cln_norm_acc = c_state["norm_acc"]
+        cln_stress_acc = self._score_stressed(c_state, clean_stressed_test, target_column)
         cln_drop_pct = float(max(0.0, (cln_norm_acc - cln_stress_acc) / max(0.01, cln_norm_acc) * 100))
 
-        # 4. Resilience calculation
+        # 3. Resilience calculation
         resilience_adv_pct = float((cln_stress_acc - raw_stress_acc) * 100)
         if cln_drop_pct < 10.0 and cln_stress_acc >= 0.75:
             verdict = "RESILIENT"
@@ -282,10 +309,14 @@ class ProductionStressSimulator:
         clean_test: Optional[pd.DataFrame] = None,
         target_column: Optional[str] = None,
     ) -> AutopsyBatteryReport:
-        """Executes the full 4-vector production crash battery."""
-        target = target_column or raw_train.columns[-1]
+        """Executes the full 4-vector production crash battery, training baseline and treated models once."""
+        if not target_column:
+            raise ValueError("Target column is required to run production crash simulation.")
         cln_tr = clean_train if clean_train is not None else raw_train
         cln_te = clean_test if clean_test is not None else raw_test
+
+        raw_state = self._fit_baseline_and_prep(raw_train, raw_test, target_column, impute_strategy="zero")
+        clean_state = self._fit_baseline_and_prep(cln_tr, cln_te, target_column, impute_strategy="median")
 
         stress_vectors = [
             "covariate_drift",
@@ -294,10 +325,13 @@ class ProductionStressSimulator:
             "extreme_tail_surge",
         ]
 
-        results = []
-        for s_id in stress_vectors:
-            res = self.run_stress_vector(s_id, raw_train, raw_test, cln_tr, cln_te, target)
-            results.append(res)
+        results = [
+            self.run_stress_vector(
+                s_id, raw_train, raw_test, cln_tr, cln_te, target_column,
+                raw_state=raw_state, clean_state=clean_state,
+            )
+            for s_id in stress_vectors
+        ]
 
         mean_raw_drop = float(np.mean([r.baseline_drop_pct for r in results]))
         mean_cln_drop = float(np.mean([r.treated_drop_pct for r in results]))

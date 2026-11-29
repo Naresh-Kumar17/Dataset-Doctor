@@ -14,7 +14,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
 from imblearn.over_sampling import RandomOverSampler
 
-from doctor.evaluate import EvalResult, Preprocessor, is_significant
+from doctor.evaluate import EvalResult, Preprocessor, is_significant, optimal_n_jobs
 from doctor.split import split_dataset
 
 
@@ -128,11 +128,14 @@ def run_split_order_demo(df: pd.DataFrame, target: str, random_seed: int = 42) -
 
     clean_df = df.dropna(subset=[target]).copy()
     y_raw = clean_df[target]
+    if len(clean_df) < 10 or y_raw.nunique() < 2:
+        raise ValueError("Need at least 10 non-null rows and 2 target classes for split-order demo.")
     minority_class = y_raw.value_counts().idxmin()
+    n_jobs_val = optimal_n_jobs(len(clean_df))
 
     # --- Setup 1: Flawed (Oversample before split) ---
     X_raw = clean_df.drop(columns=[target])
-    prep_flawed = Preprocessor()
+    prep_flawed = Preprocessor(max_categories=50)
     X_enc = prep_flawed.fit_transform(X_raw)
 
     ros = RandomOverSampler(random_state=random_seed)
@@ -142,7 +145,7 @@ def run_split_order_demo(df: pd.DataFrame, target: str, random_seed: int = 42) -
         X_over, y_over, test_size=0.2, random_state=random_seed, stratify=y_over
     )
 
-    clf_flawed = RandomForestClassifier(n_estimators=200, random_state=random_seed, n_jobs=-1)
+    clf_flawed = RandomForestClassifier(n_estimators=100, random_state=random_seed, n_jobs=n_jobs_val)
     clf_flawed.fit(X_tr_flawed, y_tr_flawed)
     pred_flawed = clf_flawed.predict(X_te_flawed)
 
@@ -154,7 +157,7 @@ def run_split_order_demo(df: pd.DataFrame, target: str, random_seed: int = 42) -
 
     # --- Setup 2: Honest (Split first, oversample train only) ---
     split = split_dataset(clean_df, target=target, task_type="classification", random_seed=random_seed)
-    prep_honest = Preprocessor()
+    prep_honest = Preprocessor(max_categories=50)
     X_train_enc = prep_honest.fit_transform(split.train_df.drop(columns=[target]))
     X_test_enc = prep_honest.transform(split.test_df.drop(columns=[target]))
     y_train = split.train_df[target].values
@@ -163,7 +166,7 @@ def run_split_order_demo(df: pd.DataFrame, target: str, random_seed: int = 42) -
     # Resample train partition only
     X_train_res, y_train_res = ros.fit_resample(X_train_enc, y_train)
 
-    clf_honest = RandomForestClassifier(n_estimators=200, random_state=random_seed, n_jobs=-1)
+    clf_honest = RandomForestClassifier(n_estimators=100, random_state=random_seed, n_jobs=n_jobs_val)
     clf_honest.fit(X_train_res, y_train_res)
     pred_honest = clf_honest.predict(X_test_enc)
 
@@ -174,7 +177,7 @@ def run_split_order_demo(df: pd.DataFrame, target: str, random_seed: int = 42) -
     }
 
     # --- Setup 3: Baseline (Split first, no fix) ---
-    clf_base = RandomForestClassifier(n_estimators=200, random_state=random_seed, n_jobs=-1)
+    clf_base = RandomForestClassifier(n_estimators=100, random_state=random_seed, n_jobs=n_jobs_val)
     clf_base.fit(X_train_enc, y_train)
     pred_base = clf_base.predict(X_test_enc)
 

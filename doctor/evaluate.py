@@ -44,65 +44,102 @@ class EvalResult:
     majority_baseline: Optional[Dict[str, float]] = None
 
 
+def optimal_n_jobs(n_rows: int) -> int:
+    """Uses single-thread execution for <15k rows to eliminate Windows joblib worker spawn lag."""
+    return -1 if n_rows >= 15000 else 1
+
+
 class Preprocessor:
     """
     Leak-free simple preprocessor. Fits transformations strictly on train
-    and applies them to train or test.
+    and applies them to train or test. Guards against all-NaN columns, infinities,
+    zero-feature frames, and optional high-cardinality dummy explosions.
     """
-    def __init__(self):
+    def __init__(self, max_categories: Optional[int] = None, impute_strategy: str = "median"):
+        self.max_categories = max_categories
+        self.impute_strategy = impute_strategy
         self.numeric_medians: Dict[str, float] = {}
         self.categorical_cols: List[str] = []
+        self.top_categories: Dict[str, List[str]] = {}
         self.numeric_cols: List[str] = []
         self.encoded_columns: List[str] = []
 
     def fit_transform(self, X: pd.DataFrame) -> pd.DataFrame:
         X_df = X.copy()
-        self.numeric_cols = [c for c in X_df.columns if pd.api.types.is_numeric_dtype(X_df[c])]
+        if X_df.shape[1] == 0:
+            self.encoded_columns = []
+            return X_df
+
+        self.numeric_cols = [
+            c for c in X_df.columns
+            if pd.api.types.is_numeric_dtype(X_df[c]) and not pd.api.types.is_bool_dtype(X_df[c])
+        ]
         self.categorical_cols = [c for c in X_df.columns if c not in self.numeric_cols]
 
-        # 1. Learn medians on numeric columns
+        # 1. Learn medians / zero-fills on numeric columns safely
         for col in self.numeric_cols:
-            med = float(X_df[col].median()) if not X_df[col].dropna().empty else 0.0
+            s_num = pd.to_numeric(X_df[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            if self.impute_strategy == "median":
+                clean = s_num.dropna()
+                med = float(clean.median()) if not clean.empty else 0.0
+                if pd.isna(med) or np.isinf(med):
+                    med = 0.0
+            else:
+                med = 0.0
             self.numeric_medians[col] = med
-            X_df[col] = X_df[col].fillna(med)
+            X_df[col] = s_num.fillna(med).astype(float)
 
-        # 2. Impute categoricals with __MISSING__
+        # 2. Normalize and optionally cap cardinality on categorical/bool columns
         for col in self.categorical_cols:
-            X_df[col] = X_df[col].fillna("__MISSING__").astype(str)
+            s_cat = X_df[col].fillna("__MISSING__").astype(str)
+            if self.max_categories is not None and s_cat.nunique() > self.max_categories:
+                top_vals = s_cat.value_counts().nlargest(self.max_categories).index.tolist()
+                self.top_categories[col] = top_vals
+                s_cat = s_cat.where(s_cat.isin(top_vals), "__OTHER__")
+            X_df[col] = s_cat
 
         # 3. One-hot encode categoricals
         if self.categorical_cols:
-            X_encoded = pd.get_dummies(X_df, columns=self.categorical_cols, drop_first=True)
+            X_encoded = pd.get_dummies(X_df, columns=self.categorical_cols, drop_first=True, dtype=float)
         else:
             X_encoded = X_df
 
+        X_encoded = X_encoded.fillna(0.0)
         self.encoded_columns = list(X_encoded.columns)
         return X_encoded
 
     def transform(self, X: pd.DataFrame) -> pd.DataFrame:
         X_df = X.copy()
-        # 1. Apply learned medians
-        for col in self.numeric_cols:
-            if col in X_df.columns:
-                X_df[col] = X_df[col].fillna(self.numeric_medians.get(col, 0.0))
-            else:
-                X_df[col] = self.numeric_medians.get(col, 0.0)
+        if not self.encoded_columns:
+            return pd.DataFrame(index=X_df.index)
 
-        # 2. Apply categoricals
+        # 1. Apply learned numeric imputation
+        for col in self.numeric_cols:
+            med = self.numeric_medians.get(col, 0.0)
+            if col in X_df.columns:
+                s_num = pd.to_numeric(X_df[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
+                X_df[col] = s_num.fillna(med).astype(float)
+            else:
+                X_df[col] = med
+
+        # 2. Apply categorical normalization and rare-category mapping
         for col in self.categorical_cols:
             if col in X_df.columns:
-                X_df[col] = X_df[col].fillna("__MISSING__").astype(str)
+                s_cat = X_df[col].fillna("__MISSING__").astype(str)
+                if col in self.top_categories:
+                    s_cat = s_cat.where(s_cat.isin(self.top_categories[col]), "__OTHER__")
+                X_df[col] = s_cat
             else:
                 X_df[col] = "__MISSING__"
 
         # 3. One-hot encode
         if self.categorical_cols:
-            X_encoded = pd.get_dummies(X_df, columns=self.categorical_cols, drop_first=True)
+            X_encoded = pd.get_dummies(X_df[self.numeric_cols + self.categorical_cols], columns=self.categorical_cols, drop_first=True, dtype=float)
         else:
-            X_encoded = X_df
+            X_encoded = X_df[self.numeric_cols]
 
-        # Align columns with train set (fill unseen with 0)
-        X_aligned = X_encoded.reindex(columns=self.encoded_columns, fill_value=0)
+        # Align columns with train set (fill unseen with 0.0)
+        X_aligned = X_encoded.reindex(columns=self.encoded_columns, fill_value=0.0).fillna(0.0)
         return X_aligned
 
 
@@ -157,16 +194,26 @@ def evaluate_split(
     and a final test score on the untouched test partition.
     """
     warnings: List[str] = []
-    total_rows = len(train_df) + len(test_df)
+    train_clean = train_df.dropna(subset=[target])
+    test_clean = test_df.dropna(subset=[target])
+    if len(train_clean) < 5 or len(test_clean) == 0:
+        raise ValueError("Insufficient non-null target rows for evaluation.")
+
+    total_rows = len(train_clean) + len(test_clean)
     if total_rows < 500:
         warnings.append(f"Dataset has {total_rows} rows (< 500). Comparisons may be noisy.")
 
-    X_train_raw = train_df.drop(columns=[target])
-    y_train_raw = train_df[target].values
-    X_test_raw = test_df.drop(columns=[target])
-    y_test_raw = test_df[target].values
+    X_train_raw = train_clean.drop(columns=[target])
+    y_train_raw = train_clean[target].values
+    X_test_raw = test_clean.drop(columns=[target])
+    y_test_raw = test_clean[target].values
+
+    if X_train_raw.shape[1] == 0:
+        raise ValueError("No feature columns available for evaluation.")
 
     n_trees = 50 if fast else 200
+    n_jobs_val = optimal_n_jobs(len(train_clean))
+    max_cat = 50 if fast else 100
 
     if task_type == "classification":
         # 1. Analyze class balance and minority class
@@ -210,11 +257,11 @@ def evaluate_split(
             X_val = X_train_raw.iloc[val_fold_idx]
             y_val = y_train_raw[val_fold_idx]
 
-            prep = Preprocessor()
+            prep = Preprocessor(max_categories=max_cat)
             X_tr_enc = prep.fit_transform(X_tr)
             X_val_enc = prep.transform(X_val)
 
-            clf = RandomForestClassifier(n_estimators=n_trees, random_state=random_seed, n_jobs=-1)
+            clf = RandomForestClassifier(n_estimators=n_trees, random_state=random_seed, n_jobs=n_jobs_val)
             clf.fit(X_tr_enc, y_tr)
             y_pred = clf.predict(X_val_enc)
 
@@ -238,11 +285,11 @@ def evaluate_split(
             train_cv_std[k] = round(float(np.std(vals)), 4)
 
         # 4. Final Untouched Test Evaluation
-        full_prep = Preprocessor()
+        full_prep = Preprocessor(max_categories=max_cat)
         X_train_full = full_prep.fit_transform(X_train_raw)
         X_test_full = full_prep.transform(X_test_raw)
 
-        final_clf = RandomForestClassifier(n_estimators=n_trees, random_state=random_seed, n_jobs=-1)
+        final_clf = RandomForestClassifier(n_estimators=n_trees, random_state=random_seed, n_jobs=n_jobs_val)
         final_clf.fit(X_train_full, y_train_raw)
         y_test_pred = final_clf.predict(X_test_full)
 
@@ -280,11 +327,11 @@ def evaluate_split(
             X_val = X_train_raw.iloc[val_fold_idx]
             y_val = y_train_raw[val_fold_idx]
 
-            prep = Preprocessor()
+            prep = Preprocessor(max_categories=max_cat)
             X_tr_enc = prep.fit_transform(X_tr)
             X_val_enc = prep.transform(X_val)
 
-            reg = RandomForestRegressor(n_estimators=n_trees, random_state=random_seed, n_jobs=-1)
+            reg = RandomForestRegressor(n_estimators=n_trees, random_state=random_seed, n_jobs=n_jobs_val)
             reg.fit(X_tr_enc, y_tr)
             y_pred = reg.predict(X_val_enc)
 
@@ -300,11 +347,11 @@ def evaluate_split(
             train_cv_std[k] = round(float(np.std(vals)), 4)
 
         # Untouched test evaluation
-        full_prep = Preprocessor()
+        full_prep = Preprocessor(max_categories=max_cat)
         X_train_full = full_prep.fit_transform(X_train_raw)
         X_test_full = full_prep.transform(X_test_raw)
 
-        final_reg = RandomForestRegressor(n_estimators=n_trees, random_state=random_seed, n_jobs=-1)
+        final_reg = RandomForestRegressor(n_estimators=n_trees, random_state=random_seed, n_jobs=n_jobs_val)
         final_reg.fit(X_train_full, y_train_raw)
         y_test_pred = final_reg.predict(X_test_full)
         test_scores = _compute_regression_metrics(y_test_raw, y_test_pred)

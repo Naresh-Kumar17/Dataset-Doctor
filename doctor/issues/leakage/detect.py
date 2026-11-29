@@ -207,7 +207,7 @@ class LeakageDetector(Detector):
             # 4. Temporal Sequence / Time Inversion Risk
             if pd.api.types.is_datetime64_any_dtype(series) or "time" in col.lower() or "date" in col.lower():
                 try:
-                    s_dt = pd.to_datetime(series.dropna(), errors="coerce")
+                    s_dt = pd.to_datetime(series.dropna(), format="mixed", errors="coerce")
                     if not s_dt.empty and s_dt.is_monotonic_increasing and s_dt.nunique() > 20:
                         issues.append(
                             Issue(
