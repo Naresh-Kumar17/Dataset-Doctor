@@ -14,6 +14,7 @@ import pandas as pd
 class SessionData:
     session_id: str
     df: Optional[pd.DataFrame] = None
+    raw_df: Optional[pd.DataFrame] = None
     metadata: Optional[Dict[str, Any]] = None
     profile: Optional[Dict[str, Any]] = None
     target_column: Optional[str] = None

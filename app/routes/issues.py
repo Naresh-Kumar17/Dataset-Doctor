@@ -4,6 +4,7 @@ Renders individual issue module status, detection results, and advisor cards.
 """
 import logging
 from pathlib import Path
+import pandas as pd
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -400,8 +401,27 @@ def get_module_page(module_id: str, request: Request):
             from doctor.pipeline import RemediationPipeline, CANONICAL_ORDER
             from doctor.base import Decision
             p = RemediationPipeline()
+            base_raw_df = session.raw_df if (session and getattr(session, "raw_df", None) is not None) else df
+
             if session and hasattr(session, "pipeline") and session.pipeline and session.pipeline.steps:
                 p = session.pipeline
+                cleaned_preview = p.transform(base_raw_df)
+                cmp = p.compare_before_after(base_raw_df, cleaned_preview, target_column=target_col)
+            elif session and getattr(session, "decisions", None):
+                for dec_dict in session.decisions:
+                    if isinstance(dec_dict, dict):
+                        dec = Decision(
+                            issue_id=str(dec_dict.get("issue_id") or "nulls"),
+                            column=dec_dict.get("column"),
+                            option_id=str(dec_dict.get("option_id") or "leave"),
+                            params=dec_dict.get("params") or {},
+                            decided_by=str(dec_dict.get("decided_by") or "user"),
+                        )
+                        step = p.record_decision(dec)
+                        step.fitted_params = dec_dict.get("fitted_params") or {}
+                    else:
+                        p.record_decision(dec_dict)
+                cmp = p.compare_before_after(base_raw_df, df, target_column=target_col)
             else:
                 if "price" in df.columns:
                     p.record_decision(Decision(issue_id="types", column="price", option_id="convert_to_numeric", params={}, decided_by="advisor"), train_df=df)
@@ -412,9 +432,9 @@ def get_module_page(module_id: str, request: Request):
                     p.record_decision(Decision(issue_id="outliers", column="price", option_id="clip_percentile", params={"lower": 100, "upper": 2000}, decided_by="advisor"), train_df=df)
                 if "target_copy" in df.columns:
                     p.record_decision(Decision(issue_id="leakage", column="target_copy", option_id="drop_column", params={}, decided_by="advisor"), train_df=df)
+                cleaned_preview = p.transform(df)
+                cmp = p.compare_before_after(df, cleaned_preview, target_column=target_col)
 
-            cleaned_preview = p.transform(df)
-            cmp = p.compare_before_after(df, cleaned_preview, target_column=target_col)
             reproduce_code = p.export_reproduce_code(active_filename or "data.csv")
             ordering_val = p.validate_ordering()
 
@@ -436,6 +456,7 @@ def get_module_page(module_id: str, request: Request):
                 "reproduce_code": reproduce_code,
             }
         except Exception:
+            logger.exception("Error generating pipeline view")
             pipeline_data = None
 
     elif module_id == "quality_assessment" and df is not None:
@@ -464,71 +485,91 @@ def get_module_page(module_id: str, request: Request):
             ai_consultation = None
 
     elif module_id == "multi_model" and df is not None:
-        try:
-            from doctor.experiment import MultiModelExperiment
-            from doctor.simulator import ProductionStressSimulator
-            experimenter = MultiModelExperiment(random_seed=42)
+        if target_col and target_col in df.columns:
             n_train = int(len(df) * 0.8)
             tr = df.iloc[:n_train].copy()
             te = df.iloc[n_train:].copy()
-            experiment_result = experimenter.run_experiment(tr, te, target_column=target_col)
 
-            # Run production stress autopsy battery
-            sim = ProductionStressSimulator(random_seed=42)
-            autopsy_report = sim.run_autopsy_battery(
-                raw_train=tr,
-                raw_test=te,
-                clean_train=tr,
-                clean_test=te,
-                target_column=target_col,
-            )
-        except Exception:
-            logger.exception("Error in multi_model / simulator")
-            experiment_result = None
-            autopsy_report = None
+            raw_df_src = session.raw_df if (session and getattr(session, "raw_df", None) is not None and target_col in session.raw_df.columns) else None
+            if raw_df_src is not None and len(raw_df_src) >= 10:
+                n_raw_tr = int(len(raw_df_src) * 0.8)
+                raw_tr = raw_df_src.iloc[:n_raw_tr].copy()
+                raw_te = raw_df_src.iloc[n_raw_tr:].copy()
+            else:
+                raw_tr, raw_te = tr, te
+
+            try:
+                from doctor.experiment import MultiModelExperiment
+                experimenter = MultiModelExperiment(random_seed=42)
+                experiment_result = experimenter.run_experiment(tr, te, target_column=target_col)
+            except ValueError:
+                experiment_result = None
+            except Exception:
+                logger.exception("Error in multi_model experiment")
+                experiment_result = None
+
+            try:
+                from doctor.simulator import ProductionStressSimulator
+                sim = ProductionStressSimulator(random_seed=42)
+                autopsy_report = sim.run_autopsy_battery(
+                    raw_train=raw_tr,
+                    raw_test=raw_te,
+                    clean_train=tr,
+                    clean_test=te,
+                    target_column=target_col,
+                )
+            except ValueError:
+                autopsy_report = None
+            except Exception:
+                logger.exception("Error in simulator")
+                autopsy_report = None
 
     elif module_id == "error_analysis" and df is not None:
-        try:
-            from doctor.diagnostics import ModelErrorAnalyzer
-            from sklearn.ensemble import RandomForestClassifier
-            import pandas as pd
-            n_train = int(len(df) * 0.8)
-            tr = df.iloc[:n_train].copy()
-            te = df.iloc[n_train:].copy()
-            target = target_col or df.columns[-1]
+        if target_col and target_col in df.columns:
+            try:
+                from doctor.diagnostics import ModelErrorAnalyzer
+                from doctor.evaluate import Preprocessor, optimal_n_jobs
+                from sklearn.ensemble import RandomForestClassifier
+                df_valid = df.dropna(subset=[target_col]).copy()
+                n_train = int(len(df_valid) * 0.8)
+                tr = df_valid.iloc[:n_train].copy()
+                te = df_valid.iloc[n_train:].copy()
 
-            # Ensure binary numeric target for error analysis
-            y_raw = tr[target].copy()
-            if set(y_raw.unique()) != {0, 1}:
-                pos_val = y_raw.value_counts().index[-1]
-                tr[target] = (tr[target] == pos_val).astype(int)
-                te[target] = (te[target] == pos_val).astype(int)
+                if len(tr) >= 10 and len(te) >= 2 and tr[target_col].nunique() >= 2 and not (
+                    tr[target_col].nunique() > 20 and pd.api.types.is_numeric_dtype(tr[target_col])
+                ):
+                    # Ensure binary numeric target for error analysis
+                    y_raw = tr[target_col].copy()
+                    if set(y_raw.unique()) != {0, 1}:
+                        pos_val = y_raw.value_counts().index[-1]
+                        tr[target_col] = (tr[target_col] == pos_val).astype(int)
+                        te[target_col] = (te[target_col] == pos_val).astype(int)
 
-            X_tr = pd.get_dummies(tr.drop(columns=[target]), drop_first=True)
-            for col in X_tr.columns:
-                if X_tr[col].isna().any():
-                    fill_v = X_tr[col].median() if pd.api.types.is_numeric_dtype(X_tr[col]) else 0
-                    X_tr[col] = X_tr[col].fillna(fill_v)
-
-            y_tr = tr[target].values
-            clf = RandomForestClassifier(n_estimators=30, max_depth=4, random_state=42)
-            clf.fit(X_tr.values, y_tr)
-            analyzer = ModelErrorAnalyzer(top_n_errors=5)
-            error_profile = analyzer.analyze(clf, te, target_column=target, feature_columns=list(X_tr.columns))
-        except Exception:
-            logger.exception("Error running error_analysis module")
-            error_profile = None
+                    if tr.drop(columns=[target_col]).shape[1] > 0:
+                        prep = Preprocessor(max_categories=25, impute_strategy="zero")
+                        X_tr = prep.fit_transform(tr.drop(columns=[target_col]))
+                        y_tr = tr[target_col].values
+                        clf = RandomForestClassifier(n_estimators=30, max_depth=4, random_state=42, n_jobs=optimal_n_jobs(len(tr)))
+                        clf.fit(X_tr.values, y_tr)
+                        analyzer = ModelErrorAnalyzer(top_n_errors=5)
+                        error_profile = analyzer.analyze(clf, te, target_column=target_col, feature_columns=prep.encoded_columns)
+            except Exception:
+                logger.exception("Error running error_analysis module")
+                error_profile = None
 
     elif module_id == "explainability" and df is not None:
-        try:
-            from doctor.explainability import ModelExplainer
-            explainer = ModelExplainer(n_repeats=5, random_state=42)
-            n_train = int(len(df) * 0.8)
-            tr = df.iloc[:n_train].copy()
-            target = target_col or "target"
-            attribution_profile = explainer.explain(tr, target_column=target)
-        except Exception:
-            attribution_profile = None
+        if target_col and target_col in df.columns:
+            try:
+                from doctor.explainability import ModelExplainer
+                explainer = ModelExplainer(n_repeats=5, random_state=42)
+                n_train = int(len(df) * 0.8)
+                tr = df.iloc[:n_train].copy()
+                attribution_profile = explainer.explain(tr, target_column=target_col)
+            except ValueError:
+                attribution_profile = None
+            except Exception:
+                logger.exception("Error running explainability module")
+                attribution_profile = None
 
     def badge_formatter(evidence: dict) -> str:
         kind = evidence.get("kind", "")
@@ -615,25 +656,28 @@ async def post_ai_consultation(request: Request):
     provider = body.get("provider", "auto")
     api_key = body.get("api_key")
 
-    from doctor.quality import DataQualityAssessor
-    from doctor.ai_consultant import AIConsultant
+    try:
+        from doctor.quality import DataQualityAssessor
+        from doctor.ai_consultant import AIConsultant
 
-    assessor = DataQualityAssessor()
-    decisions = getattr(session, "decisions", None)
-    quality_report = assessor.assess(df, target_column=target_col, decisions=decisions)
+        assessor = DataQualityAssessor()
+        decisions = getattr(session, "decisions", None)
+        quality_report = assessor.assess(df, target_column=target_col, decisions=decisions)
 
-    consultant = AIConsultant()
-    profile_dict = session.profile if session else None
-    report = consultant.consult(
-        df=df,
-        profile=profile_dict,
-        quality_assessment=quality_report,
-        target_column=target_col,
-        provider=provider,
-        api_key_override=api_key if api_key else None,
-    )
-
-    return JSONResponse(status_code=200, content={"status": "success", "report": report.to_dict()})
+        consultant = AIConsultant()
+        profile_dict = session.profile if session else None
+        report = consultant.consult(
+            df=df,
+            profile=profile_dict,
+            quality_assessment=quality_report,
+            target_column=target_col,
+            provider=provider,
+            api_key_override=api_key if api_key else None,
+        )
+        return JSONResponse(status_code=200, content={"status": "success", "report": report.to_dict()})
+    except Exception as e:
+        logger.exception("Error in /api/ai-consultation: %s", e)
+        return JSONResponse(status_code=500, content={"status": "error", "message": "Unable to complete AI consultation."})
 
 
 @router.post("/api/simulate-crash")
@@ -642,7 +686,6 @@ async def post_simulate_crash(request: Request):
     session_id = request.cookies.get("session_id")
     session = get_session(session_id)
     if not session or session.df is None:
-        from doctor.loader import load_csv
         if SAMPLE_LEAKAGE.exists():
             df, _ = load_csv(str(SAMPLE_LEAKAGE), filename="leakage.csv")
             target_col = "target"
@@ -651,6 +694,14 @@ async def post_simulate_crash(request: Request):
     else:
         df = session.df
         target_col = session.target_column
+        if not target_col and session.task_type == "unsupervised":
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "status": "unavailable",
+                    "message": "Crash simulation requires a locked target column (currently set to Unsupervised mode).",
+                },
+            )
 
     body = {}
     try:
@@ -659,38 +710,57 @@ async def post_simulate_crash(request: Request):
         pass
     stress_id = body.get("stress_id", "all")
 
-    from doctor.simulator import ProductionStressSimulator
-    n_train = int(len(df) * 0.8)
-    tr = df.iloc[:n_train].copy()
-    te = df.iloc[n_train:].copy()
-    target = target_col or df.columns[-1]
+    target = target_col or (df.columns[-1] if not df.empty else None)
+    if not target or target not in df.columns:
+        return JSONResponse(
+            status_code=200,
+            content={"status": "unavailable", "message": "Target column not available for crash simulation."},
+        )
 
-    sim = ProductionStressSimulator(random_seed=42)
-    if stress_id in ("covariate_drift", "outage_missingness", "category_shock", "extreme_tail_surge"):
-        res = sim.run_stress_vector(stress_id, tr, te, tr, te, target)
-        return JSONResponse(status_code=200, content={"status": "success", "single_result": res.to_dict()})
-    else:
-        battery = sim.run_autopsy_battery(tr, te, tr, te, target)
-        return JSONResponse(status_code=200, content={"status": "success", "battery_report": battery.to_dict()})
+    try:
+        from doctor.simulator import ProductionStressSimulator
+        n_train = int(len(df) * 0.8)
+        tr = df.iloc[:n_train].copy()
+        te = df.iloc[n_train:].copy()
+
+        raw_df_src = session.raw_df if (session and getattr(session, "raw_df", None) is not None and target in session.raw_df.columns) else None
+        if raw_df_src is not None and len(raw_df_src) >= 10:
+            n_raw_tr = int(len(raw_df_src) * 0.8)
+            raw_tr = raw_df_src.iloc[:n_raw_tr].copy()
+            raw_te = raw_df_src.iloc[n_raw_tr:].copy()
+        else:
+            raw_tr, raw_te = tr, te
+
+        sim = ProductionStressSimulator(random_seed=42)
+        if stress_id in ("covariate_drift", "outage_missingness", "category_shock", "extreme_tail_surge"):
+            res = sim.run_stress_vector(stress_id, raw_tr, raw_te, tr, te, target)
+            return JSONResponse(status_code=200, content={"status": "success", "single_result": res.to_dict()})
+        else:
+            battery = sim.run_autopsy_battery(raw_tr, raw_te, tr, te, target)
+            return JSONResponse(status_code=200, content={"status": "success", "battery_report": battery.to_dict()})
+    except ValueError as e:
+        return JSONResponse(status_code=200, content={"status": "unavailable", "message": str(e)})
+    except Exception as e:
+        logger.exception("Error in /api/simulate-crash: %s", e)
+        return JSONResponse(status_code=500, content={"status": "error", "message": "Crash simulation encountered an unexpected error."})
 
 
-@router.get("/passport/download")
-def download_medical_passport(request: Request):
-    """Generates and streams cryptographic Dataset Medical Passport PDF as attachment."""
+def _generate_passport_bytes(request: Request) -> tuple[bytes, str]:
+    """Shared helper to build Dataset Medical Passport PDF bytes safely."""
     session_id = request.cookies.get("session_id")
     session = get_session(session_id)
     if not session or session.df is None:
         if SAMPLE_ACCIDENT.exists():
             df, _ = load_csv(str(SAMPLE_ACCIDENT), filename="accident.csv")
             filename = "accident.csv"
-            target_col = "severity"
+            target_col = "severe_accident" if "severe_accident" in df.columns else None
             task_type = "classification"
         else:
             raise HTTPException(status_code=400, detail="No active dataset available for passport generation.")
     else:
         df = session.df
         filename = (session.metadata.get("filename") if session.metadata else None) or "dataset.csv"
-        target_col = session.target_column
+        target_col = session.target_column if (session.target_column and session.target_column in df.columns) else None
         task_type = session.task_type
 
     from doctor.quality import DataQualityAssessor
@@ -720,11 +790,17 @@ def download_medical_passport(request: Request):
         quality_assessment=quality,
         ai_consultation=ai_report,
     )
+    return bytes(pdf_bytes), filename
 
+
+@router.get("/passport/download")
+def download_medical_passport(request: Request):
+    """Generates and streams cryptographic Dataset Medical Passport PDF as attachment."""
+    pdf_bytes, filename = _generate_passport_bytes(request)
     clean_fn = Path(filename).stem
     safe_dl_name = f"Dataset_Medical_Passport_{clean_fn}.pdf"
     return Response(
-        content=bytes(pdf_bytes),
+        content=pdf_bytes,
         media_type="application/pdf",
         headers={
             "Content-Disposition": f'attachment; filename="{safe_dl_name}"',
@@ -736,52 +812,9 @@ def download_medical_passport(request: Request):
 @router.get("/passport/preview")
 def preview_medical_passport(request: Request):
     """Streams cryptographic Dataset Medical Passport PDF inline in browser."""
-    session_id = request.cookies.get("session_id")
-    session = get_session(session_id)
-    if not session or session.df is None:
-        if SAMPLE_ACCIDENT.exists():
-            df, _ = load_csv(str(SAMPLE_ACCIDENT), filename="accident.csv")
-            filename = "accident.csv"
-            target_col = "severity"
-            task_type = "classification"
-        else:
-            raise HTTPException(status_code=400, detail="No active dataset available.")
-    else:
-        df = session.df
-        filename = (session.metadata.get("filename") if session.metadata else None) or "dataset.csv"
-        target_col = session.target_column
-        task_type = session.task_type
-
-    from doctor.quality import DataQualityAssessor
-    from doctor.ai_consultant import AIConsultant
-    from doctor.passport import DatasetMedicalPassport
-
-    assessor = DataQualityAssessor()
-    decisions = getattr(session, "decisions", None)
-    quality = assessor.assess(df, target_column=target_col, task_type=task_type, decisions=decisions)
-
-    consultant = AIConsultant()
-    profile_dict = session.profile if session else None
-    ai_report = consultant.consult(
-        df=df,
-        profile=profile_dict,
-        quality_assessment=quality,
-        target_column=target_col,
-        provider="offline",
-    )
-
-    passport = DatasetMedicalPassport()
-    pdf_bytes = passport.generate_pdf(
-        df=df,
-        filename=filename,
-        target_column=target_col,
-        task_type=task_type,
-        quality_assessment=quality,
-        ai_consultation=ai_report,
-    )
-
+    pdf_bytes, _ = _generate_passport_bytes(request)
     return Response(
-        content=bytes(pdf_bytes),
+        content=pdf_bytes,
         media_type="application/pdf",
         headers={
             "Content-Disposition": 'inline; filename="Dataset_Medical_Passport.pdf"',

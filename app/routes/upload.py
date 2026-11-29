@@ -101,6 +101,7 @@ def get_load_sample_dataset(request: Request, sample_name: str):
 
     session = create_session()
     session.df = df
+    session.raw_df = df.copy()
     session.metadata = metadata
     session.profile = profile
     session.target_column = target_col if target_col in df.columns else profile.get("suggested_target")
@@ -205,6 +206,7 @@ async def post_upload_file(request: Request, file: UploadFile = File(...)):
     # 3. Create new session
     session = create_session()
     session.df = df
+    session.raw_df = df.copy()
     session.metadata = metadata
     session.profile = profile
     session.target_column = profile.get("suggested_target")

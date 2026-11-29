@@ -20,6 +20,7 @@ from doctor.issues.nulls.advise import NullAdvisor
 from doctor.issues.nulls.detect import NullDetector
 from doctor.issues.nulls.fix import NullFixer
 from doctor.pipeline import RemediationPipeline
+from doctor.profile import profile_dataframe
 from app.session import create_session, get_session
 from app.security import sanitize_text_input
 
@@ -94,6 +95,24 @@ def _get_active_df_and_target(request: Request, column: Optional[str] = None) ->
         return df, "severe_accident", "classification", session
 
     raise HTTPException(status_code=400, detail="No active dataset uploaded or session found.")
+
+
+def _persist_session_update(session: Any, new_df: pd.DataFrame, new_decisions: List[Dict[str, Any]]) -> None:
+    """Updates session DataFrame, refreshes profile stats, and appends decision records cleanly."""
+    if not session:
+        return
+    if session.raw_df is None and session.df is not None:
+        session.raw_df = session.df.copy()
+    session.df = new_df
+    if session.target_column and session.target_column not in new_df.columns:
+        session.target_column = None
+    if not hasattr(session, "decisions") or session.decisions is None:
+        session.decisions = []
+    session.decisions.extend(new_decisions)
+    try:
+        session.profile = profile_dataframe(new_df)
+    except Exception:
+        pass
 
 
 @router.get("/advise/{column}")
@@ -261,16 +280,14 @@ def apply_decision(req: ApplyDecisionRequest, request: Request):
     df_transformed = fixer.transform(df, fitted, is_test=False)
 
     # Persist in session
-    if session:
-        session.df = df_transformed
-        session.decisions.append({
-            "issue_id": "nulls",
-            "column": col,
-            "option_id": req.option_id,
-            "params": params,
-            "decided_by": req.decided_by or "user",
-            "fitted_params": {k: v for k, v in fitted.items() if k != "tokens_to_null"},
-        })
+    _persist_session_update(session, df_transformed, [{
+        "issue_id": "nulls",
+        "column": col,
+        "option_id": req.option_id,
+        "params": params,
+        "decided_by": req.decided_by or "user",
+        "fitted_params": {k: v for k, v in fitted.items() if k != "tokens_to_null"},
+    }])
 
     remaining_nulls = int(df_transformed[col].isna().sum()) if col in df_transformed.columns else 0
 
@@ -344,10 +361,7 @@ def apply_all_recommendations(request: Request):
         applied_steps.append({"column": col, "option": rec.recommended, "reason": rec.reason})
 
     # Save to session
-    if session:
-        session.df = current_df
-        for s in pipeline.get_decision_log():
-            session.decisions.append(s)
+    _persist_session_update(session, current_df, pipeline.get_decision_log())
 
     resp = JSONResponse({
         "status": "success",
@@ -399,16 +413,14 @@ def apply_duplicate_decision(req: ApplyDuplicateDecisionRequest, request: Reques
     df_transformed = fixer.transform(df, fitted, is_test=False)
     rows_dropped = len(df) - len(df_transformed)
 
-    if session:
-        session.df = df_transformed
-        session.decisions.append({
-            "issue_id": "duplicates",
-            "column": None,
-            "option_id": req.option_id,
-            "params": params,
-            "decided_by": req.decided_by or "user",
-            "fitted_params": fitted,
-        })
+    _persist_session_update(session, df_transformed, [{
+        "issue_id": "duplicates",
+        "column": None,
+        "option_id": req.option_id,
+        "params": params,
+        "decided_by": req.decided_by or "user",
+        "fitted_params": fitted,
+    }])
 
     return {
         "status": "success",
@@ -447,16 +459,14 @@ def apply_type_decision(req: ApplyTypeDecisionRequest, request: Request):
     fitted = fixer.fit(df, decision)
     df_transformed = fixer.transform(df, fitted, is_test=False)
 
-    if session:
-        session.df = df_transformed
-        session.decisions.append({
-            "issue_id": "types",
-            "column": req.column,
-            "option_id": req.option_id,
-            "params": params,
-            "decided_by": req.decided_by or "user",
-            "fitted_params": fitted,
-        })
+    _persist_session_update(session, df_transformed, [{
+        "issue_id": "types",
+        "column": req.column,
+        "option_id": req.option_id,
+        "params": params,
+        "decided_by": req.decided_by or "user",
+        "fitted_params": fitted,
+    }])
 
     return {
         "status": "success",
@@ -499,16 +509,14 @@ def apply_outlier_decision(req: ApplyOutlierDecisionRequest, request: Request):
     rows_after = len(df_transformed)
     rows_dropped = rows_before - rows_after
 
-    if session:
-        session.df = df_transformed
-        session.decisions.append({
-            "issue_id": "outliers",
-            "column": req.column,
-            "option_id": req.option_id,
-            "params": params,
-            "decided_by": req.decided_by or "user",
-            "fitted_params": fitted,
-        })
+    _persist_session_update(session, df_transformed, [{
+        "issue_id": "outliers",
+        "column": req.column,
+        "option_id": req.option_id,
+        "params": params,
+        "decided_by": req.decided_by or "user",
+        "fitted_params": fitted,
+    }])
 
     return {
         "status": "success",
@@ -552,16 +560,14 @@ def apply_imbalance_decision(req: ApplyImbalanceDecisionRequest, request: Reques
     rows_after = len(df_transformed)
     rows_delta = rows_after - rows_before
 
-    if session:
-        session.df = df_transformed
-        session.decisions.append({
-            "issue_id": "imbalance",
-            "column": req.column,
-            "option_id": req.option_id,
-            "params": params,
-            "decided_by": req.decided_by or "user",
-            "fitted_params": fitted,
-        })
+    _persist_session_update(session, df_transformed, [{
+        "issue_id": "imbalance",
+        "column": req.column,
+        "option_id": req.option_id,
+        "params": params,
+        "decided_by": req.decided_by or "user",
+        "fitted_params": fitted,
+    }])
 
     return {
         "status": "success",
@@ -607,16 +613,14 @@ def apply_leakage_decision(req: ApplyLeakageDecisionRequest, request: Request):
     cols_after = len(df_transformed.columns)
     cols_delta = cols_after - cols_before
 
-    if session:
-        session.df = df_transformed
-        session.decisions.append({
-            "issue_id": "leakage",
-            "column": req.column,
-            "option_id": req.option_id,
-            "params": params,
-            "decided_by": req.decided_by or "user",
-            "fitted_params": fitted,
-        })
+    _persist_session_update(session, df_transformed, [{
+        "issue_id": "leakage",
+        "column": req.column,
+        "option_id": req.option_id,
+        "params": params,
+        "decided_by": req.decided_by or "user",
+        "fitted_params": fitted,
+    }])
 
     return {
         "status": "success",
@@ -722,7 +726,7 @@ def post_cure_all(request: Request):
         for iss in dup_issues:
             ev = iss.evidence or {}
             subtype = ev.get("subtype") or ev.get("kind")
-            if subtype == "exact_duplicates":
+            if subtype in ("exact", "exact_duplicates"):
                 dec = Decision(issue_id="duplicates", column=None, option_id="keep_first", params={}, decided_by="cure_all_automated")
                 fitted = fixer.fit(current_df, dec)
                 n_before = len(current_df)
@@ -734,8 +738,8 @@ def post_cure_all(request: Request):
                         "issue_id": "duplicates", "column": None, "option_id": "keep_first",
                         "params": {}, "decided_by": "cure_all_automated", "fitted_params": fitted,
                     })
-            elif subtype == "conflicting_duplicates" and target_col:
-                dec = Decision(issue_id="duplicates", column=None, option_id="drop_conflicting", params={"target_column": target_col}, decided_by="cure_all_automated")
+            elif subtype in ("conflicting", "conflicting_duplicates") and target_col:
+                dec = Decision(issue_id="duplicates", column=None, option_id="drop_all_conflicting", params={"target_column": target_col}, decided_by="cure_all_automated")
                 fitted = fixer.fit(current_df, dec)
                 n_before = len(current_df)
                 current_df = fixer.transform(current_df, fitted, is_test=False)
@@ -743,7 +747,7 @@ def post_cure_all(request: Request):
                 if n_dropped > 0:
                     applied_actions.append(f"Eliminated {n_dropped} conflicting label row(s)")
                     recorded_decisions.append({
-                        "issue_id": "duplicates", "column": None, "option_id": "drop_conflicting",
+                        "issue_id": "duplicates", "column": None, "option_id": "drop_all_conflicting",
                         "params": {"target_column": target_col}, "decided_by": "cure_all_automated", "fitted_params": fitted,
                     })
     except Exception as e:
@@ -841,12 +845,7 @@ def post_cure_all(request: Request):
         pass
 
     # Save to session
-    if session:
-        session.df = current_df
-        if not hasattr(session, "decisions") or session.decisions is None:
-            session.decisions = []
-        for d in recorded_decisions:
-            session.decisions.append(d)
+    _persist_session_update(session, current_df, recorded_decisions)
 
     return JSONResponse({
         "status": "success",
