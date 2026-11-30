@@ -253,16 +253,65 @@ class DatasetDoctorMCPServer:
             ],
         }
 
+    def _find_matching_issue(self, issue_id: str, column: str) -> Optional[Issue]:
+        """Runs the domain detector on train_df to obtain genuine issue evidence when available."""
+        train_src = self.clean_train_df if self.clean_train_df is not None else self.train_df
+        if train_src is None:
+            return None
+        ctx = DetectionContext(
+            target_column=self.target_column,
+            task_type=self.current_doctor.task_type if self.current_doctor else "classification",
+        )
+        key = issue_id.lower()
+        detector = None
+        if "null" in key:
+            from doctor.issues.nulls.detect import NullDetector
+            detector = NullDetector()
+        elif "dup" in key:
+            from doctor.issues.duplicates.detect import DuplicateDetector
+            detector = DuplicateDetector()
+        elif "type" in key:
+            from doctor.issues.types.detect import TypeDetector
+            detector = TypeDetector()
+        elif "outlier" in key:
+            from doctor.issues.outliers.detect import OutlierDetector
+            detector = OutlierDetector()
+        elif "imbalance" in key:
+            from doctor.issues.imbalance.detect import ImbalanceDetector
+            detector = ImbalanceDetector()
+        elif "leak" in key:
+            from doctor.issues.leakage.detect import LeakageDetector
+            detector = LeakageDetector()
+        if detector is None:
+            return None
+        try:
+            for iss in detector.detect(train_src, ctx=ctx):
+                if iss.column == column or (iss.column is None and column in ("__table__", "*")):
+                    return iss
+        except Exception:
+            return None
+        return None
+
     def _tool_audit_quality(self, args: Dict[str, Any]) -> Dict[str, Any]:
         if not self.current_doctor:
             return {"error": "No dataset currently loaded. Call doctor_load_dataset first."}
 
-        assessment = self.current_doctor.audit()
+        from doctor.quality import DataQualityAssessor
+        assessment = DataQualityAssessor().assess(
+            self.current_doctor.df,
+            target_column=self.target_column,
+            task_type=self.current_doctor.task_type,
+            decisions=self.pipeline.decisions,
+        )
+        self.current_doctor.last_assessment = assessment
+        requested_modules = set(m.lower() for m in (args.get("modules") or []) if m)
         blockers = list(assessment.critical_blockers)
-        
+
         issues_summary = []
         issues = assessment.unresolved_issues
         for issue in issues:
+            if requested_modules and issue.module_id.lower() not in requested_modules:
+                continue
             issues_summary.append({
                 "issue_id": issue.module_id,
                 "column": issue.column,
@@ -274,6 +323,8 @@ class DatasetDoctorMCPServer:
 
         domain_sums = {}
         for k, v in assessment.domain_summaries.items():
+            if requested_modules and k.lower() not in requested_modules:
+                continue
             if hasattr(v, "__dict__"):
                 domain_sums[k] = v.__dict__
             else:
@@ -285,7 +336,7 @@ class DatasetDoctorMCPServer:
             "can_train": assessment.can_train,
             "critical_blockers_count": len(blockers),
             "blockers": blockers,
-            "total_issues_count": len(issues),
+            "total_issues_count": len(issues_summary),
             "issues": issues_summary,
             "domain_summaries": domain_sums,
         }
@@ -321,7 +372,8 @@ class DatasetDoctorMCPServer:
         else:
             return {"error": f"Unknown diagnostic domain for issue_id: '{issue_id}'"}
 
-        synthetic_issue = Issue(
+        matched_issue = self._find_matching_issue(issue_id, column)
+        target_issue = matched_issue or Issue(
             module_id=issue_id,
             column=column,
             severity="medium",
@@ -334,13 +386,14 @@ class DatasetDoctorMCPServer:
             target_column=self.target_column,
             task_type=self.current_doctor.task_type,
         )
+        train_src = self.clean_train_df if self.clean_train_df is not None else self.train_df
 
         rec = advisor.advise(
-            issue=synthetic_issue,
-            train_df=self.train_df,
+            issue=target_issue,
+            train_df=train_src,
             target=self.target_column,
             ctx=ctx,
-            measure=False,  # Fast rule-based + simplicity hierarchy
+            measure=False,
         )
 
         options_data = []
@@ -422,6 +475,13 @@ class DatasetDoctorMCPServer:
                 "INVARIANT VIOLATION: Transformation altered test row identity or indices. Transformation rolled back."
             )
 
+        if compute_dataframe_hash(self.test_df) != self.initial_test_hash:
+            self.pipeline.steps.pop()
+            self.pipeline.decisions.pop()
+            raise AgentSafetyViolation(
+                "INVARIANT VIOLATION: Raw locked test partition hash changed unexpectedly. Transformation rolled back."
+            )
+
         self.clean_train_df = new_clean_train
         self.clean_test_df = new_clean_test
 
@@ -441,12 +501,24 @@ class DatasetDoctorMCPServer:
         if not self.current_doctor or self.train_df is None or self.test_df is None:
             return {"error": "No active dataset session. Call doctor_load_dataset first."}
 
+        from doctor.evaluate import evaluate_model
         fast_mode = bool(args.get("fast_mode", True))
-        eval_res = self.current_doctor.evaluate(fast_mode=fast_mode)
+        eval_train = self.clean_train_df if self.clean_train_df is not None else self.train_df
+        eval_test = self.clean_test_df if self.clean_test_df is not None else self.test_df
+        task_type = self.current_doctor.task_type or "classification"
+        eval_res = evaluate_model(
+            eval_train,
+            eval_test,
+            target=self.target_column,
+            task_type=task_type,
+            fast=fast_mode,
+        )
+        self.current_doctor.last_eval_result = eval_res
+        model_name = "RandomForestRegressor" if task_type == "regression" else "RandomForestClassifier"
 
         return {
-            "model_name": "RandomForestClassifier",
-            "task_type": self.current_doctor.task_type,
+            "model_name": model_name,
+            "task_type": task_type,
             "train_cv_mean": eval_res.train_cv_mean,
             "train_cv_std": eval_res.train_cv_std,
             "test_scores": eval_res.test_scores,

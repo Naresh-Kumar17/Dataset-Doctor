@@ -236,7 +236,7 @@ class RemediationPipeline:
                 "option_id": s.option_id,
                 "decided_by": s.decided_by,
                 "timestamp": s.timestamp,
-                "fitted_params": {k: v for k, v in s.fitted_params.items() if k not in ("tokens_to_null",)},
+                "fitted_params": dict(s.fitted_params),
             }
             for s in self.steps
         ]
@@ -275,13 +275,20 @@ class RemediationPipeline:
                 lines.append(f'    if {repr(col)} in data.columns:')
                 lines.append(f'        data[{repr(col)}] = data[{repr(col)}].replace({repr(params["tokens_to_null"])}, np.nan)')
 
-            if opt == "drop_rows":
+            if s.issue_id.startswith("null") and opt == "drop_rows":
                 fallback = params.get("test_fallback")
                 fb_repr = repr(fallback)
                 lines.append(f'    if not is_test:')
                 lines.append(f'        data = data.dropna(subset=[{repr(col)}])')
                 lines.append(f'    else:')
                 lines.append(f'        data[{repr(col)}] = data[{repr(col)}].fillna({fb_repr})')
+
+            elif s.issue_id.startswith("outlier") and opt == "drop_rows":
+                lower = params.get("lower")
+                upper = params.get("upper")
+                lines.append('    if not is_test:')
+                lines.append(f'        if {repr(col)} in data.columns:')
+                lines.append(f'            data = data[data[{repr(col)}].isna() | ((data[{repr(col)}] >= {lower}) & (data[{repr(col)}] <= {upper}))].copy()')
 
             elif opt == "drop_column":
                 lines.append(f'    if {repr(col)} in data.columns:')
@@ -304,7 +311,7 @@ class RemediationPipeline:
                 fallback = params.get("fallback")
                 lines.append(f'    if {repr(col)} in data.columns:')
                 if params.get("is_numeric"):
-                    lines.append(f'        data[{repr(col)}] = data[{repr(col)}].interpolate(method="linear").ffill().bfill().fillna({repr(fallback)})')
+                    lines.append(f'        data[{repr(col)}] = data[{repr(col)}].interpolate(method="linear", limit_direction="both").ffill().bfill().fillna({repr(fallback)})')
                 else:
                     lines.append(f'        data[{repr(col)}] = data[{repr(col)}].ffill().bfill().fillna({repr(fallback)})')
 
@@ -322,14 +329,15 @@ class RemediationPipeline:
                 lines.append(f'        feat_cols = [c for c in data.columns if c != {repr(tgt)}]')
                 lines.append('        feat_dups = data[data.duplicated(subset=feat_cols, keep=False)]')
                 lines.append('        if not feat_dups.empty:')
-                lines.append(f'            nunique = feat_dups.groupby(feat_cols)[{repr(tgt)}].transform("nunique")')
+                lines.append(f'            nunique = feat_dups.groupby(feat_cols, dropna=False)[{repr(tgt)}].transform("nunique")')
                 lines.append('            data = data.drop(index=feat_dups[nunique > 1].index)')
 
             elif opt == "normalize_and_drop":
+                lines.append('    for c in data.columns:')
+                lines.append('        if data[c].dtype == object or pd.api.types.is_string_dtype(data[c].dtype):')
+                lines.append('            _mask = data[c].notna()')
+                lines.append('            data.loc[_mask, c] = data.loc[_mask, c].astype(str).str.strip().str.lower()')
                 lines.append('    if not is_test:')
-                lines.append('        for c in data.columns:')
-                lines.append('            if data[c].dtype == object or pd.api.types.is_string_dtype(data[c].dtype):')
-                lines.append('                data[c] = data[c].astype(str).str.strip().str.lower()')
                 lines.append('        data = data.drop_duplicates(keep="first")')
 
             elif opt == "convert_to_numeric":
@@ -361,18 +369,31 @@ class RemediationPipeline:
             elif opt == "encode_boolean":
                 lines.append(f'    if {repr(col)} in data.columns:')
                 lines.append('        _bmap = {"yes": 1, "no": 0, "y": 1, "n": 0, "true": 1, "false": 0, "t": 1, "f": 0, "1": 1, "0": 0}')
-                lines.append(f'        data[{repr(col)}] = data[{repr(col)}].astype(str).str.strip().str.lower().map(_bmap).fillna(0).astype(int)')
+                lines.append(f'        _nn = data[{repr(col)}].notna()')
+                lines.append(f'        _mapped = pd.Series(np.nan, index=data.index, dtype=float)')
+                lines.append(f'        _mapped.loc[_nn] = data.loc[_nn, {repr(col)}].astype(str).str.strip().str.lower().map(_bmap)')
+                lines.append(f'        data[{repr(col)}] = _mapped.astype(int) if _mapped.notna().all() else _mapped.astype("Int64")')
 
             elif opt == "coerce_numeric":
                 lines.append(f'    if {repr(col)} in data.columns:')
                 lines.append(f'        data[{repr(col)}] = pd.to_numeric(data[{repr(col)}], errors="coerce")')
 
             elif opt == "set_to_null":
+                min_b = params.get("min_bound")
+                max_b = params.get("max_bound")
+                inv_vals = params.get("invalid_values")
                 lines.append(f'    if {repr(col)} in data.columns:')
                 if col and (col.lower() == "age" or col.lower().endswith("_age")):
                     lines.append(f'        data.loc[(data[{repr(col)}] < 0) | (data[{repr(col)}] > 120), {repr(col)}] = np.nan')
-                elif col and any(t in col.lower() for t in ["pct", "percent", "discount", "rate"]):
+                elif col and (any(t in col.lower() for t in ["pct", "percent", "discount_pct", "tax_rate", "interest_rate", "commission_rate", "error_rate", "conversion_rate", "churn_rate"]) or col.lower() == "rate"):
                     lines.append(f'        data.loc[(data[{repr(col)}] < 0) | (data[{repr(col)}] > 100), {repr(col)}] = np.nan')
+                elif min_b is not None or max_b is not None:
+                    if min_b is not None:
+                        lines.append(f'        data.loc[data[{repr(col)}] < {repr(min_b)}, {repr(col)}] = np.nan')
+                    if max_b is not None:
+                        lines.append(f'        data.loc[data[{repr(col)}] > {repr(max_b)}, {repr(col)}] = np.nan')
+                elif inv_vals:
+                    lines.append(f'        data.loc[data[{repr(col)}].isin({repr(inv_vals)}), {repr(col)}] = np.nan')
                 else:
                     lines.append(f'        data.loc[data[{repr(col)}] < 0, {repr(col)}] = np.nan')
 
@@ -386,13 +407,6 @@ class RemediationPipeline:
                 shift = params.get("shift", 0.0)
                 lines.append(f'    if {repr(col)} in data.columns:')
                 lines.append(f'        data[{repr(col)}] = np.log1p(pd.to_numeric(data[{repr(col)}], errors="coerce") + {shift})')
-
-            elif opt == "drop_rows":
-                lower = params.get("lower")
-                upper = params.get("upper")
-                lines.append('    if not is_test:')
-                lines.append(f'        if {repr(col)} in data.columns:')
-                lines.append(f'            data = data[(data[{repr(col)}] >= {lower}) & (data[{repr(col)}] <= {upper})].copy()')
 
             elif opt == "random_oversample":
                 lines.append('    if not is_test:')
@@ -417,7 +431,8 @@ class RemediationPipeline:
                 lines.append('            from imblearn.over_sampling import SMOTE')
                 lines.append(f'            _X = data.drop(columns=[{repr(col)}])')
                 lines.append(f'            _y = data[{repr(col)}]')
-                lines.append('            _sm = SMOTE(random_state=42)')
+                lines.append('            _k = min(5, max(1, int(_y.value_counts().min()) - 1))')
+                lines.append('            _sm = SMOTE(k_neighbors=_k, random_state=42)')
                 lines.append('            _X_res, _y_res = _sm.fit_resample(_X, _y)')
                 lines.append('            data = pd.DataFrame(_X_res, columns=_X.columns)')
                 lines.append(f'            data[{repr(col)}] = _y_res')
@@ -431,7 +446,7 @@ class RemediationPipeline:
             '    return data',
             '',
             'if __name__ == "__main__":',
-            f'    raw_df = pd.read_csv({repr(raw_data_path)})',
+            f'    raw_df = pd.read_csv({repr(raw_data_path)}, keep_default_na=False)',
             '    cleaned_df = clean_dataset(raw_df, is_test=False)',
             f'    print(f"Cleaned dataset shape: {{cleaned_df.shape}}")',
             '    cleaned_df.to_csv("cleaned_data.csv", index=False)',

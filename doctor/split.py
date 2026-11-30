@@ -89,9 +89,11 @@ def split_dataset(
     Returns:
     - DataSplit dataclass containing train_df, test_df, indices, and distributions.
     """
+    should_stratify = True
     if config is not None:
         test_size = config.test_size
         random_seed = config.random_state
+        should_stratify = bool(config.stratify)
     if target not in df.columns:
         raise ValueError(f"Target column '{target}' not found in dataframe columns: {list(df.columns)}")
     
@@ -129,7 +131,7 @@ def split_dataset(
         minority_share = float(class_counts.min() / total_valid)
         
         # Check if any class has fewer than 2 samples (stratify requires at least 2 per class)
-        can_stratify = int(class_counts.min()) >= 2 and len(class_counts) > 1
+        can_stratify = should_stratify and int(class_counts.min()) >= 2 and len(class_counts) > 1
         stratify_arr = clean_df[target] if can_stratify else None
         
         train_df, test_df = train_test_split(
