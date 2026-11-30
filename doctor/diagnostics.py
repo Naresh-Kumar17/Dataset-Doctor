@@ -56,6 +56,7 @@ class ModelErrorAnalyzer:
         test_df: pd.DataFrame,
         target_column: str,
         feature_columns: Optional[List[str]] = None,
+        preprocessor: Optional[Any] = None,
     ) -> ErrorProfile:
         df_clean = test_df.dropna(subset=[target_column]).reset_index(drop=True)
         if df_clean.empty:
@@ -64,9 +65,15 @@ class ModelErrorAnalyzer:
         X_test_raw = df_clean.drop(columns=[target_column])
         y_test = df_clean[target_column].values
 
-        # Encode features aligned with training (guarding high-cardinality and all-NaN columns)
-        prep = Preprocessor(max_categories=25, impute_strategy="zero")
-        X_encoded = prep.fit_transform(X_test_raw)
+        # Encode features using fitted training preprocessor when provided to prevent train/test skew
+        if preprocessor is not None:
+            X_encoded = preprocessor.transform(X_test_raw)
+        elif feature_columns:
+            # Backward-compatible encoding for external models fit via pd.get_dummies
+            X_encoded = pd.get_dummies(X_test_raw, drop_first=True, dtype=float).fillna(0.0)
+        else:
+            prep = Preprocessor(max_categories=25, impute_strategy="median")
+            X_encoded = prep.fit_transform(X_test_raw)
 
         # Align columns if feature_columns is provided
         if feature_columns:
@@ -77,48 +84,73 @@ class ModelErrorAnalyzer:
         # Predictions
         preds = model.predict(X_test)
         has_proba = hasattr(model, "predict_proba")
-        probs = model.predict_proba(X_test)[:, 1] if has_proba else preds.astype(float)
-
-        # Confusion matrix
-        cm = confusion_matrix(y_test, preds, labels=[0, 1])
-        tn, fp, fn, tp = int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1])
+        prob_matrix = model.predict_proba(X_test) if has_proba else None
 
         total_samples = len(y_test)
-        total_errors = fp + fn
-        overall_error_rate = float(total_errors / max(1, total_samples))
+        unique_labels = np.unique(np.concatenate([y_test, preds]))
+        is_binary = len(unique_labels) <= 2
 
-        fpr = float(fp / max(1, fp + tn))
-        fnr = float(fn / max(1, fn + tp))
+        if is_binary and set(unique_labels).issubset({0, 1}):
+            probs = prob_matrix[:, 1] if (prob_matrix is not None and prob_matrix.shape[1] > 1) else preds.astype(float)
+            cm = confusion_matrix(y_test, preds, labels=[0, 1])
+            tn, fp, fn, tp = int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1])
+            total_errors = fp + fn
+            overall_error_rate = float(total_errors / max(1, total_samples))
+            fpr = float(fp / max(1, fp + tn))
+            fnr = float(fn / max(1, fn + tp))
 
-        # Confidence tracking
-        correct_mask = (preds == y_test)
-        error_mask = ~correct_mask
+            correct_mask = (preds == y_test)
+            error_mask = ~correct_mask
+            confidences = np.where(preds == 1, probs, 1.0 - probs)
+            mean_correct_conf = float(np.mean(confidences[correct_mask])) if np.any(correct_mask) else 0.0
+            mean_error_conf = float(np.mean(confidences[error_mask])) if np.any(error_mask) else 0.0
 
-        confidences = np.where(preds == 1, probs, 1.0 - probs)
-        mean_correct_conf = float(np.mean(confidences[correct_mask])) if np.any(correct_mask) else 0.0
-        mean_error_conf = float(np.mean(confidences[error_mask])) if np.any(error_mask) else 0.0
+            fp_indices = np.where((preds == 1) & (y_test == 0))[0]
+            fp_sorted = fp_indices[np.argsort(-probs[fp_indices])][:self.top_n_errors]
+            top_fps = []
+            for idx in fp_sorted:
+                row_dict = df_clean.iloc[idx].to_dict()
+                row_dict["_predicted_prob"] = round(float(probs[idx]), 4)
+                row_dict["_error_type"] = "False Positive"
+                top_fps.append(row_dict)
 
-        # Top False Positives (predicted 1, actual 0, ranked by highest prob)
-        fp_indices = np.where((preds == 1) & (y_test == 0))[0]
-        fp_sorted = fp_indices[np.argsort(-probs[fp_indices])][:self.top_n_errors]
+            fn_indices = np.where((preds == 0) & (y_test == 1))[0]
+            fn_sorted = fn_indices[np.argsort(probs[fn_indices])][:self.top_n_errors]
+            top_fns = []
+            for idx in fn_sorted:
+                row_dict = df_clean.iloc[idx].to_dict()
+                row_dict["_predicted_prob"] = round(float(probs[idx]), 4)
+                row_dict["_error_type"] = "False Negative"
+                top_fns.append(row_dict)
+        else:
+            # Multiclass support: compute overall error statistics and top high-confidence mistakes
+            correct_mask = (preds == y_test)
+            error_mask = ~correct_mask
+            total_errors = int(np.sum(error_mask))
+            overall_error_rate = float(total_errors / max(1, total_samples))
+            tp = int(np.sum(correct_mask))
+            tn = 0
+            fp = total_errors
+            fn = 0
+            fpr = overall_error_rate
+            fnr = overall_error_rate
 
-        top_fps = []
-        for idx in fp_sorted:
-            row_dict = df_clean.iloc[idx].to_dict()
-            row_dict["_predicted_prob"] = round(float(probs[idx]), 4)
-            row_dict["_error_type"] = "False Positive"
-            top_fps.append(row_dict)
+            if prob_matrix is not None:
+                confidences = np.max(prob_matrix, axis=1)
+            else:
+                confidences = np.ones(total_samples, dtype=float)
+            mean_correct_conf = float(np.mean(confidences[correct_mask])) if np.any(correct_mask) else 0.0
+            mean_error_conf = float(np.mean(confidences[error_mask])) if np.any(error_mask) else 0.0
 
-        # Top False Negatives (predicted 0, actual 1, ranked by lowest prob)
-        fn_indices = np.where((preds == 0) & (y_test == 1))[0]
-        fn_sorted = fn_indices[np.argsort(probs[fn_indices])][:self.top_n_errors]
-
-        top_fns = []
-        for idx in fn_sorted:
-            row_dict = df_clean.iloc[idx].to_dict()
-            row_dict["_predicted_prob"] = round(float(probs[idx]), 4)
-            row_dict["_error_type"] = "False Negative"
-            top_fns.append(row_dict)
+            err_indices = np.where(error_mask)[0]
+            err_sorted = err_indices[np.argsort(-confidences[err_indices])][:self.top_n_errors]
+            top_fps = []
+            for idx in err_sorted:
+                row_dict = df_clean.iloc[idx].to_dict()
+                row_dict["_predicted_prob"] = round(float(confidences[idx]), 4)
+                row_dict["_error_type"] = f"Predicted {preds[idx]} (Actual {y_test[idx]})"
+                top_fps.append(row_dict)
+            top_fns = []
 
         # Slicing Analysis: check categorical features for subgroup blind spots
         slice_results: List[SliceError] = []

@@ -51,18 +51,35 @@ def optimal_n_jobs(n_rows: int) -> int:
 
 class Preprocessor:
     """
-    Leak-free simple preprocessor. Fits transformations strictly on train
-    and applies them to train or test. Guards against all-NaN columns, infinities,
-    zero-feature frames, and optional high-cardinality dummy explosions.
+    Leak-free preprocessor. Fits transformations strictly on train and applies them
+    identically to train, validation, or test data without unseen-category collision.
     """
-    def __init__(self, max_categories: Optional[int] = None, impute_strategy: str = "median"):
+    def __init__(
+        self,
+        max_categories: Optional[int] = None,
+        impute_strategy: str = "median",
+        reserve_unknown: bool = True,
+    ):
         self.max_categories = max_categories
         self.impute_strategy = impute_strategy
+        self.reserve_unknown = reserve_unknown
         self.numeric_medians: Dict[str, float] = {}
+        self.datetime_cols: List[str] = []
+        self.datetime_medians: Dict[str, float] = {}
         self.categorical_cols: List[str] = []
         self.top_categories: Dict[str, List[str]] = {}
+        self.known_categories: Dict[str, List[str]] = {}
         self.numeric_cols: List[str] = []
         self.encoded_columns: List[str] = []
+
+    def _expand_datetime_col(self, s: pd.Series, col: str) -> Dict[str, pd.Series]:
+        dt = pd.to_datetime(s, errors="coerce")
+        return {
+            f"{col}__year": dt.dt.year.astype(float),
+            f"{col}__month": dt.dt.month.astype(float),
+            f"{col}__day": dt.dt.day.astype(float),
+            f"{col}__dayofweek": dt.dt.dayofweek.astype(float),
+        }
 
     def fit_transform(self, X: pd.DataFrame) -> pd.DataFrame:
         X_df = X.copy()
@@ -70,13 +87,23 @@ class Preprocessor:
             self.encoded_columns = []
             return X_df
 
+        self.datetime_cols = [
+            c for c in X_df.columns
+            if pd.api.types.is_datetime64_any_dtype(X_df[c])
+        ]
         self.numeric_cols = [
             c for c in X_df.columns
-            if pd.api.types.is_numeric_dtype(X_df[c]) and not pd.api.types.is_bool_dtype(X_df[c])
+            if c not in self.datetime_cols
+            and pd.api.types.is_numeric_dtype(X_df[c])
+            and not pd.api.types.is_bool_dtype(X_df[c])
         ]
-        self.categorical_cols = [c for c in X_df.columns if c not in self.numeric_cols]
+        self.categorical_cols = [
+            c for c in X_df.columns
+            if c not in self.datetime_cols and c not in self.numeric_cols
+        ]
 
         # 1. Learn medians / zero-fills on numeric columns safely
+        self.numeric_medians = {}
         for col in self.numeric_cols:
             s_num = pd.to_numeric(X_df[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
             if self.impute_strategy == "median":
@@ -89,16 +116,39 @@ class Preprocessor:
             self.numeric_medians[col] = med
             X_df[col] = s_num.fillna(med).astype(float)
 
-        # 2. Normalize and optionally cap cardinality on categorical/bool columns
+        # 2. Expand datetime columns into numeric calendar components
+        self.datetime_medians = {}
+        for col in self.datetime_cols:
+            parts = self._expand_datetime_col(X_df[col], col)
+            X_df = X_df.drop(columns=[col])
+            for part_name, part_series in parts.items():
+                clean = part_series.dropna()
+                med = float(clean.median()) if (self.impute_strategy == "median" and not clean.empty) else 0.0
+                if pd.isna(med) or np.isinf(med):
+                    med = 0.0
+                self.datetime_medians[part_name] = med
+                X_df[part_name] = part_series.fillna(med).astype(float)
+
+        # 3. Track known categories for ALL categorical/bool columns with explicit __OTHER__ baseline
+        self.top_categories = {}
+        self.known_categories = {}
         for col in self.categorical_cols:
             s_cat = X_df[col].fillna("__MISSING__").astype(str)
             if self.max_categories is not None and s_cat.nunique() > self.max_categories:
-                top_vals = s_cat.value_counts().nlargest(self.max_categories).index.tolist()
-                self.top_categories[col] = top_vals
-                s_cat = s_cat.where(s_cat.isin(top_vals), "__OTHER__")
-            X_df[col] = s_cat
+                known = [str(v) for v in s_cat.value_counts().nlargest(self.max_categories).index.tolist() if str(v) != "__OTHER__"]
+                self.top_categories[col] = known
+            else:
+                known = sorted([str(v) for v in s_cat.unique() if str(v) != "__OTHER__"])
+            self.known_categories[col] = known
+            if self.reserve_unknown:
+                s_mapped = s_cat.where(s_cat.isin(known), "__OTHER__")
+                X_df[col] = pd.Categorical(s_mapped, categories=["__OTHER__"] + known)
+            elif col in self.top_categories:
+                X_df[col] = s_cat.where(s_cat.isin(self.top_categories[col]), "__OTHER__")
+            else:
+                X_df[col] = s_cat
 
-        # 3. One-hot encode categoricals
+        # 4. One-hot encode categoricals
         if self.categorical_cols:
             X_encoded = pd.get_dummies(X_df, columns=self.categorical_cols, drop_first=True, dtype=float)
         else:
@@ -122,42 +172,82 @@ class Preprocessor:
             else:
                 X_df[col] = med
 
-        # 2. Apply categorical normalization and rare-category mapping
+        # 2. Apply learned datetime decomposition
+        dt_part_cols: List[str] = []
+        for col in self.datetime_cols:
+            src = X_df[col] if col in X_df.columns else pd.Series(pd.NaT, index=X_df.index)
+            parts = self._expand_datetime_col(src, col)
+            if col in X_df.columns:
+                X_df = X_df.drop(columns=[col])
+            for part_name, part_series in parts.items():
+                med = self.datetime_medians.get(part_name, 0.0)
+                X_df[part_name] = part_series.fillna(med).astype(float)
+                dt_part_cols.append(part_name)
+
+        # 3. Apply categorical normalization and explicit unknown mapping
         for col in self.categorical_cols:
+            known = self.known_categories.get(col, self.top_categories.get(col, []))
             if col in X_df.columns:
                 s_cat = X_df[col].fillna("__MISSING__").astype(str)
-                if col in self.top_categories:
-                    s_cat = s_cat.where(s_cat.isin(self.top_categories[col]), "__OTHER__")
-                X_df[col] = s_cat
             else:
-                X_df[col] = "__MISSING__"
+                s_cat = pd.Series("__MISSING__", index=X_df.index)
+            if self.reserve_unknown:
+                s_mapped = s_cat.where(s_cat.isin(known), "__OTHER__")
+                X_df[col] = pd.Categorical(s_mapped, categories=["__OTHER__"] + known)
+            elif col in self.top_categories:
+                X_df[col] = s_cat.where(s_cat.isin(self.top_categories[col]), "__OTHER__")
+            else:
+                X_df[col] = s_cat
 
-        # 3. One-hot encode
+        ordered_base = self.numeric_cols + dt_part_cols + self.categorical_cols
         if self.categorical_cols:
-            X_encoded = pd.get_dummies(X_df[self.numeric_cols + self.categorical_cols], columns=self.categorical_cols, drop_first=True, dtype=float)
+            X_encoded = pd.get_dummies(X_df[ordered_base], columns=self.categorical_cols, drop_first=True, dtype=float)
         else:
-            X_encoded = X_df[self.numeric_cols]
+            X_encoded = X_df[ordered_base]
 
-        # Align columns with train set (fill unseen with 0.0)
+        # Align columns cleanly (fill missing engineered cols with 0.0)
         X_aligned = X_encoded.reindex(columns=self.encoded_columns, fill_value=0.0).fillna(0.0)
         return X_aligned
 
 
-def _compute_classification_metrics(y_true: np.ndarray, y_pred: np.ndarray, y_prob: Optional[np.ndarray], pos_label: Any) -> Dict[str, float]:
-    """Computes standard evaluation metrics for binary classification."""
+def _compute_classification_metrics(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    y_prob: Optional[np.ndarray],
+    pos_label: Any,
+    classes: Optional[np.ndarray] = None,
+) -> Dict[str, float]:
+    """Computes classification metrics safely for both binary and multiclass targets."""
     acc = float(accuracy_score(y_true, y_pred))
-    prec = float(precision_score(y_true, y_pred, pos_label=pos_label, zero_division=0))
-    rec = float(recall_score(y_true, y_pred, pos_label=pos_label, zero_division=0))
-    f1 = float(f1_score(y_true, y_pred, pos_label=pos_label, zero_division=0))
+    unique_true = np.unique(y_true)
+    is_multiclass = (classes is not None and len(classes) > 2) or len(unique_true) > 2
 
-    pr_auc_score = 0.0
-    if y_prob is not None:
-        try:
-            # Binary classification probability
-            prec_arr, rec_arr, _ = precision_recall_curve(y_true == pos_label, y_prob)
-            pr_auc_score = float(auc(rec_arr, prec_arr))
-        except Exception:
-            pr_auc_score = 0.0
+    if is_multiclass:
+        prec = float(precision_score(y_true, y_pred, average="weighted", zero_division=0))
+        rec = float(recall_score(y_true, y_pred, average="weighted", zero_division=0))
+        f1 = float(f1_score(y_true, y_pred, average="weighted", zero_division=0))
+        pr_auc_score = 0.0
+        if y_prob is not None and y_prob.ndim == 2 and classes is not None:
+            try:
+                from sklearn.metrics import average_precision_score
+                from sklearn.preprocessing import label_binarize
+                y_bin = label_binarize(y_true, classes=classes)
+                if y_bin.shape[1] == y_prob.shape[1]:
+                    pr_auc_score = float(average_precision_score(y_bin, y_prob, average="weighted"))
+            except Exception:
+                pr_auc_score = 0.0
+    else:
+        prec = float(precision_score(y_true, y_pred, pos_label=pos_label, zero_division=0))
+        rec = float(recall_score(y_true, y_pred, pos_label=pos_label, zero_division=0))
+        f1 = float(f1_score(y_true, y_pred, pos_label=pos_label, zero_division=0))
+        pr_auc_score = 0.0
+        if y_prob is not None:
+            try:
+                prob_1d = y_prob[:, 1] if (y_prob.ndim == 2 and y_prob.shape[1] > 1) else y_prob
+                prec_arr, rec_arr, _ = precision_recall_curve(y_true == pos_label, prob_1d)
+                pr_auc_score = float(auc(rec_arr, prec_arr))
+            except Exception:
+                pr_auc_score = 0.0
 
     return {
         "accuracy": round(acc, 4),
@@ -268,11 +358,19 @@ def evaluate_split(
             y_prob = None
             if hasattr(clf, "predict_proba"):
                 probs = clf.predict_proba(X_val_enc)
-                if minority_label in clf.classes_:
+                if len(unique_classes) > 2:
+                    y_prob = probs
+                elif minority_label in clf.classes_:
                     pos_col = list(clf.classes_).index(minority_label)
                     y_prob = probs[:, pos_col]
 
-            metrics = _compute_classification_metrics(y_val, y_pred, y_prob, pos_label=minority_label)
+            metrics = _compute_classification_metrics(
+                y_val,
+                y_pred,
+                y_prob,
+                pos_label=minority_label,
+                classes=clf.classes_ if len(unique_classes) > 2 else None,
+            )
             fold_metrics.append(metrics)
 
         # Calculate CV mean and std
@@ -296,11 +394,19 @@ def evaluate_split(
         y_test_prob = None
         if hasattr(final_clf, "predict_proba"):
             probs = final_clf.predict_proba(X_test_full)
-            if minority_label in final_clf.classes_:
+            if len(unique_classes) > 2:
+                y_test_prob = probs
+            elif minority_label in final_clf.classes_:
                 pos_col = list(final_clf.classes_).index(minority_label)
                 y_test_prob = probs[:, pos_col]
 
-        test_scores = _compute_classification_metrics(y_test_raw, y_test_pred, y_test_prob, pos_label=minority_label)
+        test_scores = _compute_classification_metrics(
+            y_test_raw,
+            y_test_pred,
+            y_test_prob,
+            pos_label=minority_label,
+            classes=final_clf.classes_ if len(unique_classes) > 2 else None,
+        )
 
         return EvalResult(
             task_type="classification",
@@ -371,13 +477,18 @@ def is_significant(
     metric: str,
     before_result: EvalResult,
     after_result: EvalResult,
+    prefer_test: bool = False,
 ) -> Tuple[bool, str]:
     """
     Determines if a metric delta is statistically meaningful or within noise.
     A change smaller than the CV standard deviation is classified as "within noise".
     """
-    before_score = before_result.train_cv_mean.get(metric, before_result.test_scores.get(metric, 0.0))
-    after_score = after_result.train_cv_mean.get(metric, after_result.test_scores.get(metric, 0.0))
+    if prefer_test:
+        before_score = before_result.test_scores.get(metric, before_result.train_cv_mean.get(metric, 0.0))
+        after_score = after_result.test_scores.get(metric, after_result.train_cv_mean.get(metric, 0.0))
+    else:
+        before_score = before_result.train_cv_mean.get(metric, before_result.test_scores.get(metric, 0.0))
+        after_score = after_result.train_cv_mean.get(metric, after_result.test_scores.get(metric, 0.0))
     std = before_result.train_cv_std.get(metric, 0.0)
 
     delta = after_score - before_score

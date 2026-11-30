@@ -102,7 +102,7 @@ class ModelExplainer:
             is_regression = bool(sub_train[target_column].nunique() > 20 and pd.api.types.is_numeric_dtype(sub_train[target_column]))
 
         # 2. Fit leak-free preprocessor strictly on sub_train (caps extreme >120 text/ID explosions while preserving cardinality guard)
-        prep = Preprocessor(max_categories=120)
+        prep = Preprocessor(max_categories=120, reserve_unknown=False)
         X_tr_raw = sub_train.drop(columns=[target_column])
         y_tr = sub_train[target_column].values
         X_tr_enc = prep.fit_transform(X_tr_raw)
