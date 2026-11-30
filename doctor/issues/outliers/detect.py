@@ -62,7 +62,10 @@ class OutlierDetector(Detector):
         },
         {
             "name": "percentage_bounds",
-            "matches": lambda col: any(t in col.lower() for t in ["pct", "percent", "discount_pct", "rate"]) and not col.lower().endswith("_id"),
+            "matches": lambda col: (
+                any(t in col.lower() for t in ["pct", "percent", "discount_pct", "tax_rate", "interest_rate", "commission_rate", "error_rate", "conversion_rate", "churn_rate"])
+                or col.lower() == "rate"
+            ) and not col.lower().endswith("_id"),
             "is_impossible": lambda v: v < 0 or v > 100,
             "reason": "Percentages must be within [0, 100].",
         },
@@ -106,7 +109,12 @@ class OutlierDetector(Detector):
                 continue
 
             vals = non_null.to_numpy(dtype=float)
+            finite_mask = np.isfinite(vals)
+            vals = vals[finite_mask]
+            non_null = non_null.iloc[finite_mask]
             n_vals = len(vals)
+            if n_vals < 5:
+                continue
 
             # 3. Check for Domain-Impossible Values
             impossible_mask = np.zeros(n_vals, dtype=bool)
@@ -222,14 +230,19 @@ class OutlierDetector(Detector):
             if is_skewed:
                 # Skewed continuous feature:
                 # Standard IQR over-flags legitimate log-normal/Pareto tails.
-                # Use robust MAD (modified z > 3.5) and extreme bounds to avoid flagging clean skewed data.
+                # Use robust MAD when non-zero; fall back to positive-tail IQR on zero-inflated data.
                 if mad > 1e-9:
                     mod_z = 0.6745 * np.abs(eval_vals - med) / mad
-                    # Only flag extreme deviations beyond standard continuous tails (mod_z > 8.0)
                     skew_outliers = mod_z > 8.0
                     if np.sum(skew_outliers) > 0 and np.sum(skew_outliers) / total_rows <= 0.05:
                         extreme_outlier_indices = eval_indices[skew_outliers].tolist()
                         extreme_outlier_vals = eval_vals[skew_outliers].tolist()
+                elif iqr > 1e-9:
+                    extreme_mask = (eval_vals < iqr_extreme_lower) | (eval_vals > iqr_extreme_upper)
+                    flag_count = int(np.sum(extreme_mask))
+                    if 0 < flag_count <= int(0.05 * total_rows):
+                        extreme_outlier_indices = eval_indices[extreme_mask].tolist()
+                        extreme_outlier_vals = eval_vals[extreme_mask].tolist()
             else:
                 # Normal or approximately symmetric feature:
                 # Flag extreme tails beyond 3.0 * IQR (or extreme 1%/99% percentile tails)

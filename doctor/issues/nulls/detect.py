@@ -50,15 +50,23 @@ def _check_string_tokens(series: pd.Series) -> Tuple[pd.Series, pd.Series, Dict[
     sentinel_counts: Dict[str, int] = {}
 
     # Fast check: skip if entirely numeric non-string without sentinel-like min/max
-    is_object_or_string = series.dtype == object or isinstance(series.dtype, pd.StringDtype)
+    is_object_or_string = (
+        series.dtype == object
+        or isinstance(series.dtype, pd.StringDtype)
+        or (isinstance(series.dtype, pd.CategoricalDtype) and not pd.api.types.is_numeric_dtype(series.cat.categories))
+    )
 
     if is_object_or_string:
-        # String vectorized processing
-        s_clean = series.astype(str).str.strip()
-        s_lower = s_clean.str.lower()
+        # Exclude true NaN/None BEFORE casting to str so np.nan/None never match 'nan'/'none'
+        non_null_mask = series.notna()
+        s_obj = series.astype(object) if isinstance(series.dtype, pd.CategoricalDtype) else series
+        s_clean = pd.Series("", index=series.index, dtype=object)
+        if non_null_mask.any():
+            s_clean.loc[non_null_mask] = s_obj.loc[non_null_mask].astype(str).str.strip()
+        s_lower = s_clean.astype(str).str.lower()
 
-        # 1. Clear empty or whitespace
-        empty_mask = s_clean == ""
+        # 1. Clear empty or whitespace (explicit strings only)
+        empty_mask = non_null_mask & (s_clean == "")
         if empty_mask.any():
             cnt = int(empty_mask.sum())
             certain_mask |= empty_mask
@@ -66,15 +74,14 @@ def _check_string_tokens(series: pd.Series) -> Tuple[pd.Series, pd.Series, Dict[
 
         # 2. Clear tokens
         for token in ["?", "-", "n/a", "n.a.", "null", "none", "nan"]:
-            token_mask = s_lower == token
+            token_mask = non_null_mask & (s_lower == token)
             if token_mask.any():
                 cnt = int(token_mask.sum())
                 certain_mask |= token_mask
-                # Keep original case display if possible
                 hidden_counts[token.upper() if token in ["n/a", "n.a."] else token] = cnt
 
         # 3. Ambiguous 'NA' / 'na'
-        na_mask = (s_clean == "NA") | (s_clean == "na")
+        na_mask = non_null_mask & ((s_clean == "NA") | (s_clean == "na"))
         if na_mask.any():
             cnt = int(na_mask.sum())
             possible_mask |= na_mask
@@ -82,7 +89,7 @@ def _check_string_tokens(series: pd.Series) -> Tuple[pd.Series, pd.Series, Dict[
 
         # 4. Text-based sentinels (e.g. "-999", "9999")
         for num_sent in ["-999", "-9999", "9999", "99999", "-1"]:
-            sent_mask = s_clean == num_sent
+            sent_mask = non_null_mask & (s_clean == num_sent)
             if sent_mask.any():
                 cnt = int(sent_mask.sum())
                 possible_mask |= sent_mask
@@ -216,8 +223,10 @@ class NullDetector(Detector):
             # A. True NaNs & empty string cells (empty CSV cells with keep_default_na=False)
             nan_mask = series.isna()
             if series.dtype == object or isinstance(series.dtype, pd.StringDtype):
-                s_trimmed = series.astype(str).str.strip()
-                empty_cell_mask = s_trimmed == ""
+                non_null = series.notna()
+                empty_cell_mask = pd.Series(False, index=series.index)
+                if non_null.any():
+                    empty_cell_mask.loc[non_null] = series.loc[non_null].astype(str).str.strip() == ""
             else:
                 empty_cell_mask = pd.Series(False, index=series.index)
 

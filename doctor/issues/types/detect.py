@@ -216,6 +216,14 @@ class TypeDetector(Detector):
 
         return issues
 
+    @staticmethod
+    def _sample_series(s: pd.Series, max_n: int = 500) -> pd.Series:
+        """Selects an evenly distributed representative sample across head, middle, and tail."""
+        if len(s) <= max_n:
+            return s
+        idx = np.linspace(0, len(s) - 1, max_n, dtype=int)
+        return s.iloc[idx]
+
     def _is_leading_zero_code(self, s: pd.Series) -> bool:
         """
         Detects whether a column contains categorical codes with leading zeros (e.g. '001', '007').
@@ -223,7 +231,7 @@ class TypeDetector(Detector):
         """
         if len(s) == 0:
             return False
-        sample = s.iloc[:100]
+        sample = self._sample_series(s)
         leading_zero_pattern = re.compile(r"^0[0-9]+$")
         leading_zero_count = sum(bool(leading_zero_pattern.match(v)) for v in sample if v != "0")
         return (leading_zero_count / len(sample)) > 0.15
@@ -235,7 +243,7 @@ class TypeDetector(Detector):
         if len(s) == 0:
             return False, {}
 
-        sample = s.iloc[:100]
+        sample = self._sample_series(s)
         symbols_found = set()
         clean_numeric_count = 0
 
@@ -280,8 +288,11 @@ class TypeDetector(Detector):
 
     @classmethod
     def _strip_symbols(cls, val_str: str) -> str:
-        """Helper to remove currency signs, commas, percentages, and unit suffixes."""
+        """Helper to remove currency signs, commas, percentages, accounting parens, and unit suffixes."""
         cleaned = val_str.strip()
+        is_accounting_neg = len(cleaned) >= 3 and cleaned.startswith("(") and cleaned.endswith(")")
+        if is_accounting_neg:
+            cleaned = cleaned[1:-1].strip()
         for sym in cls.CURRENCY_SYMBOLS:
             cleaned = cleaned.replace(sym, "")
         cleaned = cleaned.replace(",", "")
@@ -290,7 +301,10 @@ class TypeDetector(Detector):
         for u in cls.UNIT_SUFFIXES:
             pattern = re.compile(rf"\s*{u}\b", re.IGNORECASE)
             cleaned = pattern.sub("", cleaned)
-        return cleaned.strip()
+        cleaned = cleaned.strip()
+        if is_accounting_neg and cleaned and not cleaned.startswith("-"):
+            cleaned = "-" + cleaned
+        return cleaned
 
     def _check_boolean_representation(self, s: pd.Series, col: str) -> Tuple[bool, Dict[str, Any]]:
         """
@@ -315,7 +329,7 @@ class TypeDetector(Detector):
         if len(s) == 0:
             return False, {}
 
-        sample = s.iloc[:100]
+        sample = self._sample_series(s)
 
         # 1. ISO format check: YYYY-MM-DD
         iso_pattern = re.compile(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}")
@@ -372,7 +386,7 @@ class TypeDetector(Detector):
         if len(s) == 0:
             return False, {}
 
-        sample = s.iloc[:100]
+        sample = self._sample_series(s)
         numeric_count = 0
         word_count = 0
 

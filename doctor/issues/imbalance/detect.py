@@ -64,17 +64,17 @@ class ImbalanceDetector(Detector):
             class_shares = {str(k): float(v / total) for k, v in value_counts.items()}
             class_counts = {str(k): int(v) for k, v in value_counts.items()}
 
-            # Determine severity & certainty
-            if minority_share <= 0.10 or imbalance_ratio >= 9.0:
+            # Determine severity & certainty (avoid false alarms on balanced multiclass distributions)
+            if (minority_share <= 0.10 and (n_classes == 2 or imbalance_ratio >= 2.5)) or imbalance_ratio >= 9.0:
                 severity: SeverityLevel = "high"
                 certainty: CertaintyLevel = "certain"
                 title = f"Severe Class Imbalance in '{col}' ({minority_share:.1%} minority)"
-            elif minority_share < 0.20 or imbalance_ratio >= 4.0:
+            elif (minority_share < 0.20 and (n_classes == 2 or imbalance_ratio >= 2.5)) or imbalance_ratio >= 4.0:
                 severity: SeverityLevel = "medium"
                 certainty: CertaintyLevel = "possible"
                 title = f"Moderate Class Imbalance in '{col}' ({minority_share:.1%} minority)"
             else:
-                # Balanced (>= 20% minority share) -> Stay quiet
+                # Balanced (>= 20% binary or uniform multiclass ratio < 2.5) -> Stay quiet
                 continue
 
             desc = (

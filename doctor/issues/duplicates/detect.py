@@ -79,13 +79,13 @@ class DuplicateDetector(Detector):
                 conflicting_indices: List[int] = []
                 conflicting_groups = 0
 
-                # Use transform to check nunique per group efficiently
-                target_nunique_per_group = feat_dups.groupby(feature_cols)[target_col].transform("nunique")
+                # Use transform to check nunique per group efficiently (include NaN features cleanly)
+                target_nunique_per_group = feat_dups.groupby(feature_cols, dropna=False)[target_col].transform("nunique")
                 is_conflicting_row = target_nunique_per_group > 1
                 if is_conflicting_row.any():
                     conflicting_df = feat_dups[is_conflicting_row]
                     conflicting_indices = conflicting_df.index.tolist()
-                    conflicting_groups = int(conflicting_df.groupby(feature_cols).ngroups)
+                    conflicting_groups = int(conflicting_df.groupby(feature_cols, dropna=False).ngroups)
 
                 if conflicting_indices:
                     evidence_conf = {
@@ -142,9 +142,11 @@ class DuplicateDetector(Detector):
         # ---------------------------------------------------------------------
         # 4. Duplicate IDs in ID-like Columns
         # ---------------------------------------------------------------------
+        import re as _re
+        id_name_pattern = _re.compile(r"^(?:id|uuid|guid)$|.*(?:_|-)(?:id|uuid|guid)$")
         for col in df.columns:
             col_lower = str(col).lower()
-            is_id_named = col_lower in ("id", "uuid", "guid") or col_lower.endswith(("_id", "-id", "id"))
+            is_id_named = bool(id_name_pattern.match(col_lower))
             if is_id_named:
                 id_dup_mask = df[col].duplicated(keep="first")
                 id_dup_cnt = int(id_dup_mask.sum())
