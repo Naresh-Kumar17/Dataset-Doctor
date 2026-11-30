@@ -1761,81 +1761,138 @@
         </div>
       {% endif %}
 
-      <div class="stat-grid" style="margin-bottom: 24px;">
-        <div class="stat-card" style="border-left: 6px solid var(--green);">
-          <div class="stat-label">TOP COMPOSITE MODEL</div>
-          <div class="stat-val" style="font-size: 20px; font-weight: 900;">{{ experiment_result.best_overall_model }}</div>
-          <div style="font-size: 12px; color: #555; margin-top: 4px;">Ranked by 60% F1 + 40% PR-AUC</div>
+      {% if experiment_result.task_type == 'regression' %}
+        <div class="stat-grid" style="margin-bottom: 24px;">
+          <div class="stat-card" style="border-left: 6px solid var(--green);">
+            <div class="stat-label">TOP REGRESSION MODEL</div>
+            <div class="stat-val" style="font-size: 20px; font-weight: 900;">{{ experiment_result.best_overall_model }}</div>
+            <div style="font-size: 12px; color: #555; margin-top: 4px;">Ranked by test R² score</div>
+          </div>
+          <div class="stat-card" style="border-left: 6px solid var(--ink);">
+            <div class="stat-label">ARCHITECTURES TESTED</div>
+            <div class="stat-val">{{ experiment_result.results|length }}</div>
+            <div style="font-size: 12px; color: #555; margin-top: 4px;">Linear, Tree, Forest, Boosting</div>
+          </div>
         </div>
 
-        <div class="stat-card" style="border-left: 6px solid var(--blue);">
-          <div class="stat-label">BEST F1 SCORE</div>
-          <div class="stat-val" style="font-size: 20px; font-weight: 900;">{{ experiment_result.best_model_f1 }}</div>
-          <div style="font-size: 12px; color: #555; margin-top: 4px;">Optimal precision/recall balance</div>
-        </div>
-
-        <div class="stat-card" style="border-left: 6px solid var(--orange);">
-          <div class="stat-label">BEST PR-AUC</div>
-          <div class="stat-val" style="font-size: 20px; font-weight: 900;">{{ experiment_result.best_model_pr_auc }}</div>
-          <div style="font-size: 12px; color: #555; margin-top: 4px;">Area under precision-recall curve</div>
-        </div>
-
-        <div class="stat-card" style="border-left: 6px solid var(--ink);">
-          <div class="stat-label">ARCHITECTURES TESTED</div>
-          <div class="stat-val">{{ experiment_result.results|length }}</div>
-          <div style="font-size: 12px; color: #555; margin-top: 4px;">Linear, Tree, Forest, Boosting</div>
-        </div>
-      </div>
-
-      <!-- Comparison Matrix Table -->
-      <div class="card" style="margin-bottom: 24px;">
-        <h3 class="card-title">MULTI-MODEL EVALUATION MATRIX (LOCKED TEST SET)</h3>
-        <p style="font-size: 13px; color: #555; margin-top: 4px; margin-bottom: 16px;">
-          All models fit strictly on the train partition and evaluated on the untouched test partition.
-        </p>
-
-        <div style="overflow-x: auto;">
-          <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 13px;">
-            <thead>
-              <tr style="border-bottom: 3px solid #000; background: #fafafa;">
-                <th style="padding: 10px;">MODEL FAMILY</th>
-                <th style="padding: 10px;">ACCURACY</th>
-                <th style="padding: 10px;">BALANCED ACC</th>
-                <th style="padding: 10px;">PRECISION</th>
-                <th style="padding: 10px;">RECALL</th>
-                <th style="padding: 10px;">F1 SCORE</th>
-                <th style="padding: 10px;">PR-AUC</th>
-                <th style="padding: 10px;">OVERFITTING</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for r in experiment_result.results %}
-                <tr style="border-bottom: 1px solid #ddd; {% if r.model_name == experiment_result.best_overall_model %}background: #f0fff4; font-weight: 700;{% endif %}">
-                  <td style="padding: 10px;">
-                    {{ r.model_name }}
-                    {% if r.model_name == experiment_result.best_overall_model %}
-                      <span class="chip pass" style="font-size: 10px; margin-left: 6px;">TOP PICK</span>
-                    {% endif %}
-                  </td>
-                  <td style="padding: 10px; font-family: monospace;">{{ "%.3f"|format(r.test_accuracy) }}</td>
-                  <td style="padding: 10px; font-family: monospace;">{{ "%.3f"|format(r.test_balanced_accuracy) }}</td>
-                  <td style="padding: 10px; font-family: monospace;">{{ "%.3f"|format(r.test_precision) }}</td>
-                  <td style="padding: 10px; font-family: monospace;">{{ "%.3f"|format(r.test_recall) }}</td>
-                  <td style="padding: 10px; font-family: monospace; font-weight: 800; color: var(--primary);">{{ "%.3f"|format(r.test_f1) }}</td>
-                  <td style="padding: 10px; font-family: monospace;">{{ "%.3f"|format(r.test_pr_auc or 0.0) }}</td>
-                  <td style="padding: 10px;">
-                    {% if r.is_overfitting %}
-                      <span class="badge high">OVERFITTING GAP</span>
-                    {% else %}
-                      <span class="badge low">NORMAL</span>
-                    {% endif %}
-                  </td>
+        <div class="card" style="margin-bottom: 24px;">
+          <h3 class="card-title">MULTI-MODEL REGRESSION MATRIX (LOCKED TEST SET)</h3>
+          <p style="font-size: 13px; color: #555; margin-top: 4px; margin-bottom: 16px;">
+            All models fit strictly on the train partition and evaluated on the untouched test partition.
+          </p>
+          <div style="overflow-x: auto;">
+            <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 13px;">
+              <thead>
+                <tr style="border-bottom: 3px solid #000; background: #fafafa;">
+                  <th style="padding: 10px;">MODEL FAMILY</th>
+                  <th style="padding: 10px;">TEST R²</th>
+                  <th style="padding: 10px;">RMSE</th>
+                  <th style="padding: 10px;">MAE</th>
+                  <th style="padding: 10px;">OVERFITTING</th>
                 </tr>
-              {% endfor %}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {% for r in experiment_result.results %}
+                  <tr style="border-bottom: 1px solid #ddd; {% if r.model_name == experiment_result.best_overall_model %}background: #f0fff4; font-weight: 700;{% endif %}">
+                    <td style="padding: 10px;">
+                      {{ r.model_name }}
+                      {% if r.model_name == experiment_result.best_overall_model %}
+                        <span class="chip pass" style="font-size: 10px; margin-left: 6px;">TOP PICK</span>
+                      {% endif %}
+                    </td>
+                    <td style="padding: 10px; font-family: monospace; font-weight: 800;">{{ "%.4f"|format(r.test_r2 or 0.0) }}</td>
+                    <td style="padding: 10px; font-family: monospace;">{{ "%.4f"|format(r.test_rmse or 0.0) }}</td>
+                    <td style="padding: 10px; font-family: monospace;">{{ "%.4f"|format(r.test_mae or 0.0) }}</td>
+                    <td style="padding: 10px;">
+                      {% if r.is_overfitting %}
+                        <span class="badge high">OVERFITTING GAP</span>
+                      {% else %}
+                        <span class="badge low">NORMAL</span>
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      {% else %}
+        <div class="stat-grid" style="margin-bottom: 24px;">
+          <div class="stat-card" style="border-left: 6px solid var(--green);">
+            <div class="stat-label">TOP COMPOSITE MODEL</div>
+            <div class="stat-val" style="font-size: 20px; font-weight: 900;">{{ experiment_result.best_overall_model }}</div>
+            <div style="font-size: 12px; color: #555; margin-top: 4px;">Ranked by 60% F1 + 40% PR-AUC</div>
+          </div>
+
+          <div class="stat-card" style="border-left: 6px solid var(--blue);">
+            <div class="stat-label">BEST F1 SCORE</div>
+            <div class="stat-val" style="font-size: 20px; font-weight: 900;">{{ experiment_result.best_model_f1 }}</div>
+            <div style="font-size: 12px; color: #555; margin-top: 4px;">Optimal precision/recall balance</div>
+          </div>
+
+          <div class="stat-card" style="border-left: 6px solid var(--orange);">
+            <div class="stat-label">BEST PR-AUC</div>
+            <div class="stat-val" style="font-size: 20px; font-weight: 900;">{{ experiment_result.best_model_pr_auc }}</div>
+            <div style="font-size: 12px; color: #555; margin-top: 4px;">Area under precision-recall curve</div>
+          </div>
+
+          <div class="stat-card" style="border-left: 6px solid var(--ink);">
+            <div class="stat-label">ARCHITECTURES TESTED</div>
+            <div class="stat-val">{{ experiment_result.results|length }}</div>
+            <div style="font-size: 12px; color: #555; margin-top: 4px;">Linear, Tree, Forest, Boosting</div>
+          </div>
+        </div>
+
+        <!-- Comparison Matrix Table -->
+        <div class="card" style="margin-bottom: 24px;">
+          <h3 class="card-title">MULTI-MODEL EVALUATION MATRIX (LOCKED TEST SET)</h3>
+          <p style="font-size: 13px; color: #555; margin-top: 4px; margin-bottom: 16px;">
+            All models fit strictly on the train partition and evaluated on the untouched test partition.
+          </p>
+
+          <div style="overflow-x: auto;">
+            <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 13px;">
+              <thead>
+                <tr style="border-bottom: 3px solid #000; background: #fafafa;">
+                  <th style="padding: 10px;">MODEL FAMILY</th>
+                  <th style="padding: 10px;">ACCURACY</th>
+                  <th style="padding: 10px;">BALANCED ACC</th>
+                  <th style="padding: 10px;">PRECISION</th>
+                  <th style="padding: 10px;">RECALL</th>
+                  <th style="padding: 10px;">F1 SCORE</th>
+                  <th style="padding: 10px;">PR-AUC</th>
+                  <th style="padding: 10px;">OVERFITTING</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for r in experiment_result.results %}
+                  <tr style="border-bottom: 1px solid #ddd; {% if r.model_name == experiment_result.best_overall_model %}background: #f0fff4; font-weight: 700;{% endif %}">
+                    <td style="padding: 10px;">
+                      {{ r.model_name }}
+                      {% if r.model_name == experiment_result.best_overall_model %}
+                        <span class="chip pass" style="font-size: 10px; margin-left: 6px;">TOP PICK</span>
+                      {% endif %}
+                    </td>
+                    <td style="padding: 10px; font-family: monospace;">{{ "%.3f"|format(r.test_accuracy) }}</td>
+                    <td style="padding: 10px; font-family: monospace;">{{ "%.3f"|format(r.test_balanced_accuracy) }}</td>
+                    <td style="padding: 10px; font-family: monospace;">{{ "%.3f"|format(r.test_precision) }}</td>
+                    <td style="padding: 10px; font-family: monospace;">{{ "%.3f"|format(r.test_recall) }}</td>
+                    <td style="padding: 10px; font-family: monospace; font-weight: 800; color: var(--primary);">{{ "%.3f"|format(r.test_f1) }}</td>
+                    <td style="padding: 10px; font-family: monospace;">{{ "%.3f"|format(r.test_pr_auc or 0.0) }}</td>
+                    <td style="padding: 10px;">
+                      {% if r.is_overfitting %}
+                        <span class="badge high">OVERFITTING GAP</span>
+                      {% else %}
+                        <span class="badge low">NORMAL</span>
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {% endif %}
     {% else %}
       <div class="banner info" style="margin-bottom: 24px;">
         <strong>INFO:</strong> Classification multi-model matrix requires a discrete classification target with at least 2 classes and 10 non-null rows.

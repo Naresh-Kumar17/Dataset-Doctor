@@ -274,6 +274,7 @@ def post_lock_target(
     if clean_target in ("__none__", "", "none") or clean_task == "unsupervised":
         session.target_column = None
         session.task_type = "unsupervised"
+        session.split = None
         return RedirectResponse(url="/profile?locked=1", status_code=303)
 
     if clean_target not in session.df.columns:
@@ -285,5 +286,6 @@ def post_lock_target(
 
     session.target_column = clean_target
     session.task_type = clean_task
+    session.split = None
 
     return RedirectResponse(url="/profile?locked=1", status_code=303)

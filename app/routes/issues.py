@@ -32,6 +32,53 @@ SAMPLE_PIPELINE = Path(__file__).resolve().parent.parent.parent / "data" / "plan
 SAMPLE_EXPLAINABILITY = Path(__file__).resolve().parent.parent.parent / "data" / "planted" / "explainability.csv"
 
 
+def _get_train_test_splits(df: pd.DataFrame, target_col: str, task_type: str | None, session: object | None):
+    """Computes or retrieves honest stratified/deterministic train/test splits and index-aligned raw slices."""
+    from doctor.split import split_dataset
+
+    if len(df) < 10 or not target_col or target_col not in df.columns:
+        return None, None, None, None
+
+    split = None
+    if session is not None and getattr(session, "split", None) is not None:
+        cached = session.split
+        if getattr(cached, "target_column", None) == target_col and len(cached.train_df) + len(cached.test_df) <= len(df):
+            split = cached
+
+    if split is None:
+        try:
+            split = split_dataset(
+                df,
+                target=target_col,
+                task_type=task_type if task_type in ("classification", "regression") else None,
+                random_seed=42,
+            )
+            if session is not None:
+                session.split = split
+        except ValueError:
+            n_train = int(len(df) * 0.8)
+            tr = df.iloc[:n_train].copy()
+            te = df.iloc[n_train:].copy()
+            return tr, te, tr, te
+
+    tr = split.train_df.copy()
+    te = split.test_df.copy()
+
+    raw_df_src = session.raw_df if (session and getattr(session, "raw_df", None) is not None and target_col in session.raw_df.columns) else None
+    if raw_df_src is not None:
+        tr_idx = raw_df_src.index.intersection(split.train_indices)
+        te_idx = raw_df_src.index.intersection(split.test_indices)
+        if len(tr_idx) >= 10 and len(te_idx) >= 2:
+            raw_tr = raw_df_src.loc[tr_idx].copy()
+            raw_te = raw_df_src.loc[te_idx].copy()
+        else:
+            raw_tr, raw_te = tr, te
+    else:
+        raw_tr, raw_te = tr, te
+
+    return tr, te, raw_tr, raw_te
+
+
 @router.get("/module/{module_id}", response_class=HTMLResponse)
 def get_module_page(module_id: str, request: Request):
     module = get_module(module_id)
@@ -486,43 +533,33 @@ def get_module_page(module_id: str, request: Request):
 
     elif module_id == "multi_model" and df is not None:
         if target_col and target_col in df.columns:
-            n_train = int(len(df) * 0.8)
-            tr = df.iloc[:n_train].copy()
-            te = df.iloc[n_train:].copy()
+            tr, te, raw_tr, raw_te = _get_train_test_splits(df, target_col, task_type, session)
+            if tr is not None and te is not None:
+                try:
+                    from doctor.experiment import MultiModelExperiment
+                    experimenter = MultiModelExperiment(random_seed=42)
+                    experiment_result = experimenter.run_experiment(tr, te, target_column=target_col, task_type=task_type)
+                except ValueError:
+                    experiment_result = None
+                except Exception:
+                    logger.exception("Error in multi_model experiment")
+                    experiment_result = None
 
-            raw_df_src = session.raw_df if (session and getattr(session, "raw_df", None) is not None and target_col in session.raw_df.columns) else None
-            if raw_df_src is not None and len(raw_df_src) >= 10:
-                n_raw_tr = int(len(raw_df_src) * 0.8)
-                raw_tr = raw_df_src.iloc[:n_raw_tr].copy()
-                raw_te = raw_df_src.iloc[n_raw_tr:].copy()
-            else:
-                raw_tr, raw_te = tr, te
-
-            try:
-                from doctor.experiment import MultiModelExperiment
-                experimenter = MultiModelExperiment(random_seed=42)
-                experiment_result = experimenter.run_experiment(tr, te, target_column=target_col)
-            except ValueError:
-                experiment_result = None
-            except Exception:
-                logger.exception("Error in multi_model experiment")
-                experiment_result = None
-
-            try:
-                from doctor.simulator import ProductionStressSimulator
-                sim = ProductionStressSimulator(random_seed=42)
-                autopsy_report = sim.run_autopsy_battery(
-                    raw_train=raw_tr,
-                    raw_test=raw_te,
-                    clean_train=tr,
-                    clean_test=te,
-                    target_column=target_col,
-                )
-            except ValueError:
-                autopsy_report = None
-            except Exception:
-                logger.exception("Error in simulator")
-                autopsy_report = None
+                try:
+                    from doctor.simulator import ProductionStressSimulator
+                    sim = ProductionStressSimulator(random_seed=42)
+                    autopsy_report = sim.run_autopsy_battery(
+                        raw_train=raw_tr,
+                        raw_test=raw_te,
+                        clean_train=tr,
+                        clean_test=te,
+                        target_column=target_col,
+                    )
+                except ValueError:
+                    autopsy_report = None
+                except Exception:
+                    logger.exception("Error in simulator")
+                    autopsy_report = None
 
     elif module_id == "error_analysis" and df is not None:
         if target_col and target_col in df.columns:
@@ -530,29 +567,31 @@ def get_module_page(module_id: str, request: Request):
                 from doctor.diagnostics import ModelErrorAnalyzer
                 from doctor.evaluate import Preprocessor, optimal_n_jobs
                 from sklearn.ensemble import RandomForestClassifier
-                df_valid = df.dropna(subset=[target_col]).copy()
-                n_train = int(len(df_valid) * 0.8)
-                tr = df_valid.iloc[:n_train].copy()
-                te = df_valid.iloc[n_train:].copy()
+                tr, te, _, _ = _get_train_test_splits(df, target_col, task_type, session)
 
-                if len(tr) >= 10 and len(te) >= 2 and tr[target_col].nunique() >= 2 and not (
+                if tr is not None and te is not None and len(tr) >= 10 and len(te) >= 2 and tr[target_col].nunique() >= 2 and not (
                     tr[target_col].nunique() > 20 and pd.api.types.is_numeric_dtype(tr[target_col])
                 ):
-                    # Ensure binary numeric target for error analysis
                     y_raw = tr[target_col].copy()
-                    if set(y_raw.unique()) != {0, 1}:
+                    if not set(y_raw.unique()).issubset({0, 1}):
                         pos_val = y_raw.value_counts().index[-1]
                         tr[target_col] = (tr[target_col] == pos_val).astype(int)
                         te[target_col] = (te[target_col] == pos_val).astype(int)
 
                     if tr.drop(columns=[target_col]).shape[1] > 0:
-                        prep = Preprocessor(max_categories=25, impute_strategy="zero")
+                        prep = Preprocessor(max_categories=25, impute_strategy="median")
                         X_tr = prep.fit_transform(tr.drop(columns=[target_col]))
                         y_tr = tr[target_col].values
-                        clf = RandomForestClassifier(n_estimators=30, max_depth=4, random_state=42, n_jobs=optimal_n_jobs(len(tr)))
+                        clf = RandomForestClassifier(n_estimators=40, max_depth=5, random_state=42, n_jobs=optimal_n_jobs(len(tr)))
                         clf.fit(X_tr.values, y_tr)
                         analyzer = ModelErrorAnalyzer(top_n_errors=5)
-                        error_profile = analyzer.analyze(clf, te, target_column=target_col, feature_columns=prep.encoded_columns)
+                        error_profile = analyzer.analyze(
+                            clf,
+                            te,
+                            target_column=target_col,
+                            feature_columns=prep.encoded_columns,
+                            preprocessor=prep,
+                        )
             except Exception:
                 logger.exception("Error running error_analysis module")
                 error_profile = None
@@ -562,9 +601,9 @@ def get_module_page(module_id: str, request: Request):
             try:
                 from doctor.explainability import ModelExplainer
                 explainer = ModelExplainer(n_repeats=5, random_state=42)
-                n_train = int(len(df) * 0.8)
-                tr = df.iloc[:n_train].copy()
-                attribution_profile = explainer.explain(tr, target_column=target_col)
+                tr, _, _, _ = _get_train_test_splits(df, target_col, task_type, session)
+                if tr is not None and len(tr) >= 10:
+                    attribution_profile = explainer.explain(tr, target_column=target_col)
             except ValueError:
                 attribution_profile = None
             except Exception:
@@ -719,17 +758,9 @@ async def post_simulate_crash(request: Request):
 
     try:
         from doctor.simulator import ProductionStressSimulator
-        n_train = int(len(df) * 0.8)
-        tr = df.iloc[:n_train].copy()
-        te = df.iloc[n_train:].copy()
-
-        raw_df_src = session.raw_df if (session and getattr(session, "raw_df", None) is not None and target in session.raw_df.columns) else None
-        if raw_df_src is not None and len(raw_df_src) >= 10:
-            n_raw_tr = int(len(raw_df_src) * 0.8)
-            raw_tr = raw_df_src.iloc[:n_raw_tr].copy()
-            raw_te = raw_df_src.iloc[n_raw_tr:].copy()
-        else:
-            raw_tr, raw_te = tr, te
+        tr, te, raw_tr, raw_te = _get_train_test_splits(df, target, session.task_type if session else None, session)
+        if tr is None or te is None:
+            return JSONResponse(status_code=200, content={"status": "unavailable", "message": "Insufficient rows to run crash simulation."})
 
         sim = ProductionStressSimulator(random_seed=42)
         if stress_id in ("covariate_drift", "outage_missingness", "category_shock", "extreme_tail_surge"):

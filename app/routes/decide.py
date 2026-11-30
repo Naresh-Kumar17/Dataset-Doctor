@@ -7,10 +7,13 @@ Handles:
 - Batch applying all recommended remediations.
 - Exporting decision log and reproduce.py pipeline.
 """
+import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger("dataset_doctor.decide")
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
@@ -43,14 +46,37 @@ class PreviewRequest(BaseModel):
     params: Optional[Dict[str, Any]] = None
 
 
+def _get_fit_partition(
+    df: pd.DataFrame,
+    target_col: Optional[str],
+    task_type: Optional[str],
+) -> pd.DataFrame:
+    """Returns stratified train partition for leak-free parameter fitting when target exists."""
+    if target_col and target_col in df.columns and len(df) >= 10:
+        try:
+            from doctor.split import split_dataset
+            split = split_dataset(
+                df,
+                target=target_col,
+                task_type=task_type if task_type in ("classification", "regression") else None,
+                random_seed=42,
+            )
+            if len(split.train_df) >= 5:
+                return split.train_df
+        except Exception:
+            pass
+    return df
+
+
 def _get_active_df_and_target(request: Request, column: Optional[str] = None) -> tuple[pd.DataFrame, Optional[str], Optional[str], Optional[Any]]:
     session_id = request.cookies.get("session_id")
     session = get_session(session_id)
     if session and session.df is not None:
-        if column is None or column in session.df.columns:
-            return session.df, session.target_column, session.task_type, session
+        if column is not None and column not in session.df.columns:
+            raise HTTPException(status_code=404, detail=f"Column '{column}' not found in active dataset.")
+        return session.df, session.target_column, session.task_type, session
 
-    # Check if requested column specifically exists in SAMPLE_NULLS
+    # Fallback sample lookup ONLY when no active session/dataset is loaded yet
     if column is not None and SAMPLE_NULLS.exists():
         from doctor.loader import load_csv
         try:
@@ -59,6 +85,7 @@ def _get_active_df_and_target(request: Request, column: Optional[str] = None) ->
                 if session is None:
                     session = create_session()
                 session.df = df_nulls
+                session.raw_df = df_nulls.copy()
                 session.target_column = "target"
                 session.task_type = "classification"
                 session.metadata = {"filename": "nulls.csv (Sample Preview)"}
@@ -66,7 +93,6 @@ def _get_active_df_and_target(request: Request, column: Optional[str] = None) ->
         except Exception:
             pass
 
-    # Check if requested column specifically exists in SAMPLE_LEAKAGE
     if column is not None and SAMPLE_LEAKAGE.exists():
         from doctor.loader import load_csv
         try:
@@ -75,6 +101,7 @@ def _get_active_df_and_target(request: Request, column: Optional[str] = None) ->
                 if session is None:
                     session = create_session()
                 session.df = df_leak
+                session.raw_df = df_leak.copy()
                 session.target_column = "target"
                 session.task_type = "classification"
                 session.metadata = {"filename": "leakage.csv (Sample Preview)"}
@@ -89,6 +116,7 @@ def _get_active_df_and_target(request: Request, column: Optional[str] = None) ->
             session = create_session()
         if session.df is None:
             session.df = df
+            session.raw_df = df.copy()
             session.target_column = "severe_accident"
             session.task_type = "classification"
             session.metadata = {"filename": "accident.csv (Sample)"}
@@ -98,12 +126,13 @@ def _get_active_df_and_target(request: Request, column: Optional[str] = None) ->
 
 
 def _persist_session_update(session: Any, new_df: pd.DataFrame, new_decisions: List[Dict[str, Any]]) -> None:
-    """Updates session DataFrame, refreshes profile stats, and appends decision records cleanly."""
+    """Updates session DataFrame, invalidates stale splits, refreshes profile stats, and appends decisions."""
     if not session:
         return
     if session.raw_df is None and session.df is not None:
         session.raw_df = session.df.copy()
     session.df = new_df
+    session.split = None
     if session.target_column and session.target_column not in new_df.columns:
         session.target_column = None
     if not hasattr(session, "decisions") or session.decisions is None:
@@ -275,18 +304,19 @@ def apply_decision(req: ApplyDecisionRequest, request: Request):
         decided_by=clean_decided_by,
     )
 
+    fit_df = _get_fit_partition(df, target_col, task_type)
     fixer = NullFixer()
-    fitted = fixer.fit(df, decision)
+    fitted = fixer.fit(fit_df, decision)
     df_transformed = fixer.transform(df, fitted, is_test=False)
 
-    # Persist in session
+    # Persist in session (preserve tokens_to_null for faithful reproduce.py export)
     _persist_session_update(session, df_transformed, [{
         "issue_id": "nulls",
         "column": col,
         "option_id": req.option_id,
         "params": params,
         "decided_by": req.decided_by or "user",
-        "fitted_params": {k: v for k, v in fitted.items() if k != "tokens_to_null"},
+        "fitted_params": dict(fitted),
     }])
 
     remaining_nulls = int(df_transformed[col].isna().sum()) if col in df_transformed.columns else 0
@@ -331,6 +361,7 @@ def apply_all_recommendations(request: Request):
     pipeline = RemediationPipeline()
     applied_steps = []
 
+    fit_df = _get_fit_partition(df, target_col, task_type)
     current_df = df.copy()
 
     for iss in issues:
@@ -347,8 +378,8 @@ def apply_all_recommendations(request: Request):
             sentinels = []
         tokens_to_null = tokens + sentinels
 
-        # Fast non-blocking recommendation calculation for batch apply to prevent proxy timeout
-        rec = advisor.advise(iss, current_df, target=target_col, ctx=ctx, measure=False)
+        fit_slice = fit_df if col in fit_df.columns else current_df
+        rec = advisor.advise(iss, fit_slice, target=target_col, ctx=ctx, measure=False)
         dec = Decision(
             issue_id="nulls",
             column=col,
@@ -356,8 +387,17 @@ def apply_all_recommendations(request: Request):
             params={"tokens_to_null": tokens_to_null},
             decided_by="recommended_accepted",
         )
-        step = pipeline.record_decision(dec, current_df)
-        current_df = fixer.transform(current_df, step.fitted_params, is_test=False)
+        fitted = fixer.fit(fit_slice, dec)
+        from doctor.pipeline import PipelineStep
+        pipeline.add_step(PipelineStep(
+            step_id=f"step_{len(pipeline.steps) + 1}",
+            issue_id=dec.issue_id,
+            column=dec.column,
+            option_id=dec.option_id,
+            decided_by=dec.decided_by,
+            fitted_params=fitted,
+        ))
+        current_df = fixer.transform(current_df, fitted, is_test=False)
         applied_steps.append({"column": col, "option": rec.recommended, "reason": rec.reason})
 
     # Save to session
@@ -489,7 +529,7 @@ def apply_outlier_decision(req: ApplyOutlierDecisionRequest, request: Request):
     """
     Applies outlier remediation (set_to_null, clip_iqr, clip_percentile, log_transform, drop_rows, leave).
     """
-    df, target_col, _, session = _get_active_df_and_target(request, column=req.column)
+    df, target_col, task_type, session = _get_active_df_and_target(request, column=req.column)
     from doctor.issues.outliers.fix import OutlierFixer
     fixer = OutlierFixer()
     params = req.params or {}
@@ -502,7 +542,8 @@ def apply_outlier_decision(req: ApplyOutlierDecisionRequest, request: Request):
         params=params,
         decided_by=clean_decided_by,
     )
-    fitted = fixer.fit(df, decision)
+    fit_df = _get_fit_partition(df, target_col, task_type)
+    fitted = fixer.fit(fit_df, decision)
     df_transformed = fixer.transform(df, decision, fitted, is_test=False)
 
     rows_before = len(df)
@@ -698,11 +739,13 @@ def post_cure_all(request: Request):
     applied_actions = []
     recorded_decisions = []
 
+    fit_source = _get_fit_partition(df, target_col, task_type)
+
     # 1. LEAKAGE
     try:
         from doctor.issues.leakage.detect import LeakageDetector
         from doctor.issues.leakage.fix import LeakageFixer
-        leak_issues = LeakageDetector().detect(current_df, ctx=ctx)
+        leak_issues = LeakageDetector().detect(fit_source if target_col in fit_source.columns else current_df, ctx=ctx)
         fixer = LeakageFixer()
         for iss in leak_issues:
             if iss.column and iss.column in current_df.columns and iss.severity in ("high", "critical"):
@@ -715,7 +758,7 @@ def post_cure_all(request: Request):
                     "params": {}, "decided_by": "cure_all_automated", "fitted_params": fitted,
                 })
     except Exception as e:
-        pass
+        logger.warning("cure_all leakage step failed: %s", e)
 
     # 2. DUPLICATES
     try:
@@ -751,7 +794,7 @@ def post_cure_all(request: Request):
                         "params": {"target_column": target_col}, "decided_by": "cure_all_automated", "fitted_params": fitted,
                     })
     except Exception as e:
-        pass
+        logger.warning("cure_all duplicates step failed: %s", e)
 
     # 3. TYPES
     try:
@@ -773,8 +816,9 @@ def post_cure_all(request: Request):
                 opt_id = "encode_boolean"
 
             if opt_id:
+                fit_slice = _get_fit_partition(current_df, target_col, task_type)
                 dec = Decision(issue_id="types", column=iss.column, option_id=opt_id, params={}, decided_by="cure_all_automated")
-                fitted = fixer.fit(current_df, dec)
+                fitted = fixer.fit(fit_slice if iss.column in fit_slice.columns else current_df, dec)
                 current_df = fixer.transform(current_df, fitted, is_test=False)
                 applied_actions.append(f"Standardized type '{opt_id}' on '{iss.column}'")
                 recorded_decisions.append({
@@ -782,7 +826,7 @@ def post_cure_all(request: Request):
                     "params": {}, "decided_by": "cure_all_automated", "fitted_params": fitted,
                 })
     except Exception as e:
-        pass
+        logger.warning("cure_all types step failed: %s", e)
 
     # 4. OUTLIERS
     try:
@@ -790,22 +834,23 @@ def post_cure_all(request: Request):
         from doctor.issues.outliers.fix import OutlierFixer
         outlier_issues = OutlierDetector().detect(current_df, ctx=ctx)
         fixer = OutlierFixer()
+        fit_slice = _get_fit_partition(current_df, target_col, task_type)
         for iss in outlier_issues:
             if not iss.column or iss.column not in current_df.columns:
                 continue
             ev = iss.evidence or {}
             subtype = ev.get("subtype")
             if subtype in ("impossible_values", "extreme_tail") or iss.severity == "high":
-                dec = Decision(issue_id="outliers", column=iss.column, option_id="clip_percentile", params={"lower_p": 1.0, "upper_p": 99.0}, decided_by="cure_all_automated")
-                fitted = fixer.fit(current_df, dec)
+                dec = Decision(issue_id="outliers", column=iss.column, option_id="clip_percentile", params={}, decided_by="cure_all_automated")
+                fitted = fixer.fit(fit_slice if iss.column in fit_slice.columns else current_df, dec)
                 current_df = fixer.transform(current_df, dec, fitted, is_test=False)
                 applied_actions.append(f"Capped extreme outliers in '{iss.column}'")
                 recorded_decisions.append({
                     "issue_id": "outliers", "column": iss.column, "option_id": "clip_percentile",
-                    "params": {"lower_p": 1.0, "upper_p": 99.0}, "decided_by": "cure_all_automated", "fitted_params": fitted,
+                    "params": dict(fitted), "decided_by": "cure_all_automated", "fitted_params": fitted,
                 })
     except Exception as e:
-        pass
+        logger.warning("cure_all outliers step failed: %s", e)
 
     # 5. NULLS
     try:
@@ -815,18 +860,20 @@ def post_cure_all(request: Request):
         null_issues = NullDetector().detect(current_df, ctx=ctx)
         advisor = NullAdvisor()
         fixer = NullFixer()
+        fit_slice = _get_fit_partition(current_df, target_col, task_type)
         for iss in null_issues:
             if not iss.column or iss.column not in current_df.columns:
                 continue
             ev = iss.evidence or {}
-            tokens = list(ev.get("hidden_token_counts", {}).keys())
+            tokens = [t for t in (ev.get("hidden_token_counts") or {}).keys() if t != "NA" or iss.certainty == "certain"]
             tokens = ["" if t == "<empty>" else t for t in tokens]
             try:
                 sentinels = [float(s) for s in ev.get("sentinel_counts", {}).keys()]
             except Exception:
                 sentinels = []
             tokens_to_null = tokens + sentinels
-            rec = advisor.advise(iss, current_df, target=target_col, ctx=ctx, measure=False)
+            col_fit_slice = fit_slice if iss.column in fit_slice.columns else current_df
+            rec = advisor.advise(iss, col_fit_slice, target=target_col, ctx=ctx, measure=False)
             dec = Decision(
                 issue_id="nulls",
                 column=iss.column,
@@ -834,7 +881,7 @@ def post_cure_all(request: Request):
                 params={"tokens_to_null": tokens_to_null},
                 decided_by="cure_all_automated",
             )
-            step = fixer.fit(current_df, dec)
+            step = fixer.fit(col_fit_slice, dec)
             current_df = fixer.transform(current_df, step, is_test=False)
             applied_actions.append(f"Imputed '{iss.column}' via {rec.recommended}")
             recorded_decisions.append({
@@ -842,7 +889,7 @@ def post_cure_all(request: Request):
                 "params": {"tokens_to_null": tokens_to_null}, "decided_by": "cure_all_automated", "fitted_params": step,
             })
     except Exception as e:
-        pass
+        logger.warning("cure_all nulls step failed: %s", e)
 
     # Save to session
     _persist_session_update(session, current_df, recorded_decisions)
