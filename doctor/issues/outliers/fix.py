@@ -108,7 +108,10 @@ class OutlierFixer(Fixer):
             if col.lower() == "age" or col.lower().endswith("_age"):
                 mask = (out_df[col] < 0) | (out_df[col] > 120)
                 out_df.loc[mask, col] = np.nan
-            elif any(t in col.lower() for t in ["pct", "percent", "discount_pct", "rate"]):
+            elif (
+                any(t in col.lower() for t in ["pct", "percent", "discount_pct", "tax_rate", "interest_rate", "commission_rate", "error_rate", "conversion_rate", "churn_rate"])
+                or col.lower() == "rate"
+            ):
                 mask = (out_df[col] < 0) | (out_df[col] > 100)
                 out_df.loc[mask, col] = np.nan
             elif min_bound is not None or max_bound is not None:
@@ -147,7 +150,7 @@ class OutlierFixer(Fixer):
             lower = fitted_params.get("lower")
             upper = fitted_params.get("upper")
             if lower is not None and upper is not None:
-                keep_mask = (out_df[col] >= lower) & (out_df[col] <= upper)
+                keep_mask = out_df[col].isna() | ((out_df[col] >= lower) & (out_df[col] <= upper))
                 out_df = out_df[keep_mask].copy()
 
         return out_df

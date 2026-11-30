@@ -51,6 +51,13 @@ class NullFixer(Fixer):
 
         valid_vals = series.dropna()
         is_numeric = pd.api.types.is_numeric_dtype(series)
+        if not is_numeric and not valid_vals.empty:
+            has_leading_zero_code = valid_vals.astype(str).str.strip().str.match(r"^0\d+$").any()
+            if not has_leading_zero_code:
+                parsed_num = pd.to_numeric(valid_vals, errors="coerce")
+                if parsed_num.notna().all():
+                    valid_vals = parsed_num
+                    is_numeric = True
 
         # 1. Calculate train-only baseline statistics
         if is_numeric and not valid_vals.empty:

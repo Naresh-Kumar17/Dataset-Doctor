@@ -59,8 +59,9 @@ class TypeFixer(Fixer):
         }
 
         if opt == "convert_to_numeric" and col and col in train_df.columns:
-            # Check what symbols are present in train_df
-            sample = train_df[col].dropna().astype(str).iloc[:100]
+            # Check symbols present across a representative slice of train_df
+            non_null_s = train_df[col].dropna().astype(str)
+            sample = TypeDetector._sample_series(non_null_s)
             detected_symbols = set()
             for val in sample:
                 for sym in TypeDetector.CURRENCY_SYMBOLS:
@@ -117,15 +118,14 @@ class TypeFixer(Fixer):
 
         elif opt == "encode_boolean":
             mapping = fitted.get("mapping", self.BOOL_MAP)
-            data[col] = (
-                data[col]
-                .astype(str)
-                .str.strip()
-                .str.lower()
-                .map(mapping)
-                .fillna(0)
-                .astype(int)
-            )
+            s_raw = data[col]
+            non_null = s_raw.notna()
+            mapped = pd.Series(np.nan, index=s_raw.index, dtype=float)
+            if non_null.any():
+                mapped.loc[non_null] = (
+                    s_raw.loc[non_null].astype(str).str.strip().str.lower().map(mapping)
+                )
+            data[col] = mapped.astype(int) if mapped.notna().all() else mapped.astype("Int64")
 
         elif opt == "drop_column":
             data = data.drop(columns=[col])

@@ -39,11 +39,22 @@ class DuplicateFixer(Fixer):
         Applies deduplication to the dataset.
         If is_test is True, row-dropping is bypassed to preserve test set integrity.
         """
+        option_id = fitted.get("option_id", "keep_first")
+
+        if option_id == "normalize_and_drop":
+            clean_df = df.copy()
+            for col in clean_df.columns:
+                s = clean_df[col]
+                if s.dtype == object or pd.api.types.is_string_dtype(s.dtype):
+                    mask = s.notna()
+                    if mask.any():
+                        clean_df.loc[mask, col] = s.loc[mask].astype(str).str.strip().str.lower()
+            # Preserve test row count while matching train casing/whitespace normalization
+            return clean_df if is_test else clean_df.drop_duplicates(keep="first")
+
         if is_test:
             # Test set never loses rows
             return df.copy()
-
-        option_id = fitted.get("option_id", "keep_first")
 
         if option_id == "keep_first":
             return df.drop_duplicates(keep="first")
@@ -57,18 +68,10 @@ class DuplicateFixer(Fixer):
                 feat_cols = [c for c in df.columns if c != target_col]
                 feat_dups = df[df.duplicated(subset=feat_cols, keep=False)]
                 if not feat_dups.empty:
-                    nunique = feat_dups.groupby(feat_cols)[target_col].transform("nunique")
+                    nunique = feat_dups.groupby(feat_cols, dropna=False)[target_col].transform("nunique")
                     conflicting_idx = feat_dups[nunique > 1].index
                     return df.drop(index=conflicting_idx)
             return df.copy()
-
-        elif option_id == "normalize_and_drop":
-            clean_df = df.copy()
-            for col in clean_df.columns:
-                s = clean_df[col]
-                if s.dtype == object or pd.api.types.is_string_dtype(s.dtype):
-                    clean_df[col] = s.astype(str).str.strip().str.lower()
-            return clean_df.drop_duplicates(keep="first")
 
         elif option_id == "leave":
             return df.copy()

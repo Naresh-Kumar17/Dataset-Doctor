@@ -163,15 +163,12 @@ class ImbalanceAdvisor(Advisor):
         minority_class: Any,
         random_seed: int = 42,
     ) -> List[Option]:
-        # Safe leak-free preprocessing for CV folds
-        X_raw = train_df.drop(columns=[target_col])
-        y_raw = train_df[target_col]
+        # Leak-free CV evaluation: fit Preprocessor STRICTLY inside each training fold
+        clean_df = train_df.dropna(subset=[target_col]).copy()
+        X_raw = clean_df.drop(columns=[target_col])
+        y_raw = clean_df[target_col]
+        n_jobs_val = optimal_n_jobs(len(clean_df))
 
-        prep = Preprocessor(max_categories=25, impute_strategy="median")
-        X_encoded = prep.fit_transform(X_raw)
-        n_jobs_val = optimal_n_jobs(len(train_df))
-
-        # Standardize binary target: minority class = 1, others = 0 if binary
         is_binary = y_raw.nunique() == 2
         if is_binary:
             pos_label = minority_class
@@ -179,23 +176,37 @@ class ImbalanceAdvisor(Advisor):
         else:
             y = y_raw
 
-        skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=random_seed)
+        min_cls_count = int(y.value_counts().min()) if not y.empty else 2
+        n_splits = max(2, min(5, min_cls_count))
+        skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_seed)
+        splits = list(skf.split(X_raw, y))
+
+        # Encode fold splits once per fold cleanly without leaking validation statistics
+        encoded_folds = []
+        for train_idx, val_idx in splits:
+            fold_prep = Preprocessor(max_categories=25, impute_strategy="median")
+            X_tr_fold = fold_prep.fit_transform(X_raw.iloc[train_idx].copy())
+            X_val_fold = fold_prep.transform(X_raw.iloc[val_idx].copy())
+            encoded_folds.append((
+                X_tr_fold,
+                y.iloc[train_idx].copy(),
+                X_val_fold,
+                y.iloc[val_idx].copy(),
+            ))
 
         measured_list: List[Option] = []
         for opt in options:
             f1_scores, recall_scores, prec_scores, acc_scores = [], [], [], []
 
-            for train_idx, val_idx in skf.split(X_encoded, y):
-                X_tr, y_tr = X_encoded.iloc[train_idx].copy(), y.iloc[train_idx].copy()
-                X_val, y_val = X_encoded.iloc[val_idx].copy(), y.iloc[val_idx].copy()
-
+            for X_tr_base, y_tr_base, X_val, y_val in encoded_folds:
+                X_tr, y_tr = X_tr_base.copy(), y_tr_base.copy()
                 cw = "balanced" if opt == "class_weight" else None
 
                 # Apply resampling strictly on X_tr, y_tr inside the fold
                 if opt in ["random_oversample", "random_undersample", "smote"]:
                     fixer = ImbalanceFixer()
                     df_tr = X_tr.copy()
-                    df_tr[target_col] = y_tr
+                    df_tr[target_col] = y_tr.values
                     dec = Decision(issue_id="imbalance", column=target_col, option_id=opt, params={}, decided_by="user")
                     try:
                         fitted = fixer.fit(df_tr, dec)
@@ -203,7 +214,7 @@ class ImbalanceAdvisor(Advisor):
                         X_tr = df_res.drop(columns=[target_col])
                         y_tr = df_res[target_col]
                     except Exception:
-                        pass
+                        continue
 
                 # Fast RandomForest for advisor CV
                 clf = RandomForestClassifier(n_estimators=50, class_weight=cw, random_state=random_seed, n_jobs=n_jobs_val)
@@ -220,10 +231,11 @@ class ImbalanceAdvisor(Advisor):
                     prec_scores.append(precision_score(y_val, y_pred, average="macro", zero_division=0))
                     f1_scores.append(f1_score(y_val, y_pred, average="macro", zero_division=0))
 
-            f1_m, f1_s = float(np.mean(f1_scores)), float(np.std(f1_scores))
-            rec_m = float(np.mean(recall_scores))
-            prec_m = float(np.mean(prec_scores))
-            acc_m = float(np.mean(acc_scores))
+            f1_m = float(np.mean(f1_scores)) if f1_scores else 0.0
+            f1_s = float(np.std(f1_scores)) if f1_scores else 0.0
+            rec_m = float(np.mean(recall_scores)) if recall_scores else 0.0
+            prec_m = float(np.mean(prec_scores)) if prec_scores else 0.0
+            acc_m = float(np.mean(acc_scores)) if acc_scores else 0.0
 
             trade_off = f"Recall {rec_m:.2f}, Precision {prec_m:.2f}, F1 {f1_m:.2f} ± {f1_s:.2f}"
 

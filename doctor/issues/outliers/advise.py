@@ -217,17 +217,33 @@ class OutlierAdvisor(Advisor):
         target: str,
         random_seed: int = 42,
     ) -> List[Option]:
-        results: List[Option] = []
-        cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=random_seed)
+        from sklearn.model_selection import KFold
+        from sklearn.ensemble import RandomForestRegressor
+        from sklearn.metrics import r2_score
+        from doctor.evaluate import Preprocessor, optimal_n_jobs
 
-        # Baseline evaluation
+        results: List[Option] = []
+        clean_target_df = train_df.dropna(subset=[target]).copy()
+        y_all = clean_target_df[target]
+        is_regression = bool(pd.api.types.is_numeric_dtype(y_all) and y_all.nunique() > 20)
+
+        if is_regression:
+            n_splits = min(5, max(2, len(clean_target_df)))
+            cv = KFold(n_splits=n_splits, shuffle=True, random_state=random_seed)
+        else:
+            min_cls_cnt = int(y_all.value_counts().min()) if not y_all.empty else 2
+            n_splits = max(2, min(5, min_cls_cnt))
+            cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_seed)
+
+        n_jobs_val = optimal_n_jobs(len(clean_target_df))
+
         for opt in options:
-            f1_scores: List[float] = []
+            scores: List[float] = []
             rows_kept_list: List[int] = []
 
-            for train_idx, val_idx in cv.split(train_df, train_df[target]):
-                fold_train = train_df.iloc[train_idx].copy()
-                fold_val = train_df.iloc[val_idx].copy()
+            for train_idx, val_idx in cv.split(clean_target_df, y_all):
+                fold_train = clean_target_df.iloc[train_idx].copy()
+                fold_val = clean_target_df.iloc[val_idx].copy()
 
                 dec = Decision(
                     issue_id="outliers",
@@ -242,26 +258,33 @@ class OutlierAdvisor(Advisor):
 
                 rows_kept_list.append(len(trans_train))
 
-                # Train lightweight model on numeric features
-                X_tr = trans_train.select_dtypes(include=[np.number]).drop(columns=[target], errors="ignore").fillna(0)
+                X_tr_raw = trans_train.drop(columns=[target], errors="ignore")
                 y_tr = trans_train[target]
-                X_va = trans_val.select_dtypes(include=[np.number]).drop(columns=[target], errors="ignore").fillna(0)
+                X_va_raw = trans_val.drop(columns=[target], errors="ignore")
                 y_va = trans_val[target]
 
-                # Align columns
-                common_cols = [c for c in X_tr.columns if c in X_va.columns]
-                if not common_cols or len(X_tr) < 5 or y_tr.nunique() < 2:
-                    f1_scores.append(0.5)
+                if X_tr_raw.shape[1] == 0 or len(X_tr_raw) < 5 or (not is_regression and y_tr.nunique() < 2):
+                    scores.append(0.5 if not is_regression else 0.0)
                     continue
 
-                clf = RandomForestClassifier(n_estimators=30, max_depth=5, random_state=random_seed)
-                clf.fit(X_tr[common_cols], y_tr)
-                preds = clf.predict(X_va[common_cols])
-                score = float(f1_score(y_va, preds, zero_division=0))
-                f1_scores.append(score)
+                prep = Preprocessor(max_categories=25, impute_strategy="median")
+                X_tr = prep.fit_transform(X_tr_raw)
+                X_va = prep.transform(X_va_raw)
 
-            mean_score = float(np.mean(f1_scores)) if f1_scores else 0.5
-            std_score = float(np.std(f1_scores)) if f1_scores else 0.015
+                if is_regression:
+                    reg = RandomForestRegressor(n_estimators=30, max_depth=6, random_state=random_seed, n_jobs=n_jobs_val)
+                    reg.fit(X_tr.values, y_tr.values)
+                    preds = reg.predict(X_va.values)
+                    scores.append(max(0.0, float(r2_score(y_va.values, preds))))
+                else:
+                    clf = RandomForestClassifier(n_estimators=30, max_depth=5, random_state=random_seed, n_jobs=n_jobs_val)
+                    clf.fit(X_tr.values, y_tr.values)
+                    preds = clf.predict(X_va.values)
+                    avg_mode = "binary" if y_all.nunique() == 2 else "weighted"
+                    scores.append(float(f1_score(y_va.values, preds, average=avg_mode, zero_division=0)))
+
+            mean_score = float(np.mean(scores)) if scores else 0.5
+            std_score = float(np.std(scores)) if scores else 0.015
 
             results.append(
                 Option(
@@ -272,7 +295,7 @@ class OutlierAdvisor(Advisor):
                     measured={
                         "f1_mean": round(mean_score, 4),
                         "f1_std": round(std_score, 4),
-                        "avg_rows_kept": int(np.mean(rows_kept_list)),
+                        "avg_rows_kept": int(np.mean(rows_kept_list)) if rows_kept_list else len(clean_target_df),
                     },
                 )
             )
