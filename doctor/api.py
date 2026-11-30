@@ -10,6 +10,7 @@ Provides a unified, headless Python interface for scripts, notebooks, and pipeli
 - doc.explain()
 - doc.auto_remediate()
 """
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
@@ -139,6 +140,7 @@ class DatasetDoctor:
         """
         Trains fixed baseline model strictly on train partition and evaluates
         against the untouched, locked test partition with 5-fold CV noise bounds.
+        Applies fitted pipeline steps cleanly (is_test=False on train, is_test=True on test).
         """
         if self.train_df is None or self.test_df is None:
             self.split()
@@ -146,9 +148,15 @@ class DatasetDoctor:
         assert self.train_df is not None and self.test_df is not None
         assert self.target is not None, "Evaluation requires target column to be set."
 
+        eval_train = self.train_df
+        eval_test = self.test_df
+        if self.pipeline and self.pipeline.steps:
+            eval_train = self.pipeline.transform(self.train_df, is_test=False)
+            eval_test = self.pipeline.transform(self.test_df, is_test=True)
+
         self.last_eval_result = evaluate_model(
-            self.train_df,
-            self.test_df,
+            eval_train,
+            eval_test,
             target=self.target,
             task_type=self.task_type or "classification",
             fast=fast_mode,
@@ -166,12 +174,17 @@ class DatasetDoctor:
         assert self.train_df is not None
         assert self.target is not None, "Explainability requires target column to be set."
 
+        explain_train = self.train_df
+        if self.pipeline and self.pipeline.steps:
+            explain_train = self.pipeline.transform(self.train_df, is_test=False)
+
         explainer = ModelExplainer(n_repeats=n_repeats, random_state=random_state)
-        return explainer.explain(self.train_df, target_column=self.target)
+        return explainer.explain(explain_train, target_column=self.target)
 
     def auto_remediate(self) -> RemediationPipeline:
         """
-        Builds a canonical 10-step RemediationPipeline populated with evidence-backed fixes.
+        Builds a canonical RemediationPipeline fitted strictly on train_df (split-first)
+        and advances stage outputs sequentially in causal canonical order.
         """
         from doctor.issues.nulls.detect import NullDetector
         from doctor.issues.nulls.advise import NullAdvisor
@@ -183,51 +196,79 @@ class DatasetDoctor:
         from doctor.issues.outliers.advise import OutlierAdvisor
         from doctor.issues.leakage.detect import LeakageDetector
         from doctor.issues.leakage.advise import LeakageAdvisor
+        from doctor.base import Decision
 
+        if self.target and (self.train_df is None or self.test_df is None):
+            self.split()
+
+        fit_source = self.train_df if self.train_df is not None else self.df
+        curr_df = fit_source.copy()
         ctx = DetectionContext(target_column=self.target, task_type=self.task_type)
         pipe = RemediationPipeline()
 
-        from doctor.base import Decision
-
-        # Step 1: Types
-        type_issues = TypeDetector().detect(self.df, ctx)
+        # Step 1a: Types normalization (numeric, dates, booleans, constant) before deduplication
+        # Defer id_like column drops until after DuplicateDetector runs so entity identities aren't collapsed
+        type_issues = TypeDetector().detect(curr_df, ctx)
         type_adv = TypeAdvisor()
+        deferred_id_drops = []
         for iss in type_issues:
-            rec = type_adv.advise(iss, self.df, target=self.target, ctx=ctx)
+            rec = type_adv.advise(iss, curr_df, target=self.target, ctx=ctx)
             if rec.recommended != "leave":
-                pipe.record_decision(Decision(issue_id="types", column=iss.column, option_id=rec.recommended, params={}, decided_by="recommended_accepted"), self.df)
+                ev_kind = (iss.evidence or {}).get("kind")
+                if rec.recommended == "drop_column" and ev_kind == "id_like":
+                    deferred_id_drops.append((iss.column, rec.recommended))
+                else:
+                    pipe.record_decision(Decision(issue_id="types", column=iss.column, option_id=rec.recommended, params={}, decided_by="recommended_accepted"), fit_source)
+        curr_df = pipe.transform(fit_source, is_test=False) if pipe.steps else fit_source.copy()
 
-        # Step 2: Duplicates
-        dup_issues = DuplicateDetector().detect(self.df, ctx)
+        # Step 2: Duplicates (evaluated while entity ID columns are still present)
+        dup_issues = DuplicateDetector().detect(curr_df, ctx)
         dup_adv = DuplicateAdvisor()
         for iss in dup_issues:
-            rec = dup_adv.advise(iss, self.df, target=self.target, ctx=ctx)
+            rec = dup_adv.advise(iss, curr_df, target=self.target, ctx=ctx)
             if rec.recommended != "leave":
-                pipe.record_decision(Decision(issue_id="duplicates", column=iss.column, option_id=rec.recommended, params={}, decided_by="recommended_accepted"), self.df)
+                params = {"target_column": self.target} if rec.recommended == "drop_all_conflicting" and self.target else {}
+                pipe.record_decision(Decision(issue_id="duplicates", column=iss.column, option_id=rec.recommended, params=params, decided_by="recommended_accepted"), fit_source)
+        for col_name, opt in deferred_id_drops:
+            pipe.record_decision(Decision(issue_id="types", column=col_name, option_id=opt, params={}, decided_by="recommended_accepted"), fit_source)
+        curr_df = pipe.transform(fit_source, is_test=False) if pipe.steps else fit_source.copy()
 
-        # Step 3: Outliers
-        outlier_issues = OutlierDetector().detect(self.df, ctx)
-        outlier_adv = OutlierAdvisor()
-        for iss in outlier_issues:
-            rec = outlier_adv.advise(iss, self.df, target=self.target, ctx=ctx)
-            if rec.recommended != "leave":
-                pipe.record_decision(Decision(issue_id="outliers", column=iss.column, option_id=rec.recommended, params={}, decided_by="recommended_accepted"), self.df)
-
-        # Step 4: Nulls
-        null_issues = NullDetector().detect(self.df, ctx)
+        # Step 3: Nulls (only auto-null confirmed tokens, never ambiguous 'NA' on possible issues)
+        null_issues = NullDetector().detect(curr_df, ctx)
         null_adv = NullAdvisor()
         for iss in null_issues:
-            rec = null_adv.advise(iss, self.df, target=self.target, ctx=ctx, measure=False)
+            ev = iss.evidence or {}
+            tokens = ["" if t == "<empty>" else t for t in (ev.get("hidden_token_counts") or {}).keys() if t != "NA" or iss.certainty == "certain"]
+            sentinels = []
+            if iss.certainty == "certain":
+                try:
+                    sentinels = [float(s) for s in (ev.get("sentinel_counts") or {}).keys()]
+                except Exception:
+                    sentinels = []
+            rec = null_adv.advise(iss, curr_df, target=self.target, ctx=ctx, measure=False)
             if rec.recommended != "leave":
-                pipe.record_decision(Decision(issue_id="nulls", column=iss.column, option_id=rec.recommended, params={}, decided_by="recommended_accepted"), self.df)
+                pipe.record_decision(
+                    Decision(issue_id="nulls", column=iss.column, option_id=rec.recommended, params={"tokens_to_null": tokens + sentinels}, decided_by="recommended_accepted"),
+                    fit_source,
+                )
+        curr_df = pipe.transform(fit_source, is_test=False) if pipe.steps else fit_source.copy()
+
+        # Step 4: Outliers
+        outlier_issues = OutlierDetector().detect(curr_df, ctx)
+        outlier_adv = OutlierAdvisor()
+        for iss in outlier_issues:
+            rec = outlier_adv.advise(iss, curr_df, target=self.target, ctx=ctx)
+            if rec.recommended != "leave":
+                pipe.record_decision(Decision(issue_id="outliers", column=iss.column, option_id=rec.recommended, params={}, decided_by="recommended_accepted"), fit_source)
+        curr_df = pipe.transform(fit_source, is_test=False) if pipe.steps else fit_source.copy()
 
         # Step 5: Leakage
-        leak_issues = LeakageDetector().detect(self.df, ctx)
+        leak_issues = LeakageDetector().detect(curr_df, ctx)
         leak_adv = LeakageAdvisor()
         for iss in leak_issues:
-            rec = leak_adv.advise(iss, self.df, target=self.target, ctx=ctx)
+            rec = leak_adv.advise(iss, curr_df, target=self.target, ctx=ctx)
             if rec.recommended == "drop_column":
-                pipe.record_decision(Decision(issue_id="leakage", column=iss.column, option_id=rec.recommended, params={}, decided_by="recommended_accepted"), self.df)
+                pipe.record_decision(Decision(issue_id="leakage", column=iss.column, option_id=rec.recommended, params={}, decided_by="recommended_accepted"), fit_source)
 
         self.pipeline = pipe
         return self.pipeline
@@ -245,7 +286,7 @@ class DatasetDoctor:
         consultant = AIConsultant()
         assessment = self.audit() if not self.last_assessment else self.last_assessment
         profile_obj = self.profile()
-        profile_dict = profile_obj.to_dict() if hasattr(profile_obj, "to_dict") else {}
+        profile_dict = asdict(profile_obj) if profile_obj is not None else {}
         return consultant.consult(
             df=self.df,
             profile=profile_dict,

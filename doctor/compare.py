@@ -78,7 +78,7 @@ def compare_evaluations(before: EvalResult, after: EvalResult) -> ComparisonSumm
         delta = round(a_val - b_val, 4)
         std = before.train_cv_std.get(m, 0.0)
 
-        sig, label = is_significant(m, before, after)
+        sig, label = is_significant(m, before, after, prefer_test=True)
         if m == primary_metric:
             primary_sig = sig
             primary_label = label

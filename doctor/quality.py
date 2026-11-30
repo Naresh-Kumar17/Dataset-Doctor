@@ -118,32 +118,57 @@ class DataQualityAssessor:
 
         # 2. Check resolved issues via decisions (supports both Decision objects and dicts)
         decisions_list = decisions or []
-        resolved_keys = set()
+        resolved_rules: List[Tuple[str, Optional[str], Optional[set]]] = []
         for dec in decisions_list:
             if isinstance(dec, dict):
-                opt_id = dec.get("option_id")
+                opt_id = str(dec.get("option_id") or "")
                 iss_id = str(dec.get("issue_id") or "")
                 col = dec.get("column")
             else:
-                opt_id = getattr(dec, "option_id", None)
+                opt_id = str(getattr(dec, "option_id", None) or "")
                 iss_id = str(getattr(dec, "issue_id", None) or "")
                 col = getattr(dec, "column", None)
 
-            if opt_id not in ("leave", "skip"):
-                resolved_keys.add((iss_id, col))
-                resolved_keys.add((iss_id, None))
-                if iss_id.startswith("leak"):
-                    resolved_keys.add(("leakage", col))
-                if iss_id.startswith("null"):
-                    resolved_keys.add(("nulls", col))
-                if iss_id.startswith("dup"):
-                    resolved_keys.add(("duplicates", col))
-                if iss_id.startswith("type"):
-                    resolved_keys.add(("types", col))
-                if iss_id.startswith("outlier"):
-                    resolved_keys.add(("outliers", col))
-                if iss_id.startswith("imbalance"):
-                    resolved_keys.add(("imbalance", col))
+            if opt_id in ("leave", "skip"):
+                continue
+
+            domain = iss_id
+            allowed_subtypes: Optional[set] = None
+            if iss_id.startswith("leak"):
+                domain = "leakage"
+            elif iss_id.startswith("null"):
+                domain = "nulls"
+            elif iss_id.startswith("dup"):
+                domain = "duplicates"
+                if opt_id in ("keep_first", "keep_last"):
+                    allowed_subtypes = {"exact"}
+                elif opt_id == "normalize_and_drop":
+                    allowed_subtypes = {"exact", "near"}
+                elif opt_id == "drop_all_conflicting":
+                    allowed_subtypes = {"conflicting"}
+            elif iss_id.startswith("type"):
+                domain = "types"
+            elif iss_id.startswith("outlier"):
+                domain = "outliers"
+                if opt_id == "set_to_null":
+                    allowed_subtypes = {"impossible_values"}
+            elif iss_id.startswith("imbalance"):
+                domain = "imbalance"
+
+            resolved_rules.append((domain, col, allowed_subtypes))
+
+        def _is_issue_resolved(dom_id: str, iss: Issue) -> bool:
+            ev = iss.evidence or {}
+            iss_kind = ev.get("subtype") or ev.get("kind")
+            for dec_dom, dec_col, allowed_subtypes in resolved_rules:
+                if dec_dom != dom_id and dec_dom != iss.module_id:
+                    continue
+                if dec_col is not None and dec_col != iss.column:
+                    continue
+                if allowed_subtypes is not None and iss_kind and iss_kind not in allowed_subtypes:
+                    continue
+                return True
+            return False
 
         domain_titles = {
             "nulls": "Missing Values & Nulls",
@@ -174,7 +199,7 @@ class DataQualityAssessor:
             has_warning = False
 
             for iss in issues:
-                is_resolved = (dom_id, iss.column) in resolved_keys or (iss.module_id, iss.column) in resolved_keys
+                is_resolved = _is_issue_resolved(dom_id, iss)
                 if is_resolved:
                     dom_resolved += 1
                     total_resolved += 1
