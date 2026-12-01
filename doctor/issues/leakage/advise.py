@@ -46,8 +46,40 @@ class LeakageAdvisor(Advisor):
             ]
             recommended = "time_split"
             reason = (
-                f"Column '{col}' exhibits monotonic chronological progression. "
+                f"Column '{col}' exhibits chronological progression. "
                 f"Switching to a time-ordered partition prevents future-to-past data snooping."
+            )
+            confidence = "clear"
+
+        elif subtype == "group_leak_risk":
+            options = [
+                Option(
+                    id="group_split",
+                    label=f"Enforce Group-Aware Split on '{col}'",
+                    params={"group_column": col},
+                    explanation=(
+                        f"Keeps all rows sharing the same '{col}' value strictly in either train or test, "
+                        f"preventing entity memorization across folds."
+                    ),
+                ),
+                Option(
+                    id="drop_column",
+                    label=f"Drop Identifier Column '{col}'",
+                    params={"column": col},
+                    explanation=(
+                        f"Removes '{col}' from features so the model cannot memorize entity IDs directly."
+                    ),
+                ),
+                Option(
+                    id="keep_with_acknowledgement",
+                    label=f"Keep '{col}' & Standard Split (Override)",
+                    params={"column": col},
+                    explanation="Retains both the column and random row splitting.",
+                ),
+            ]
+            recommended = "group_split"
+            reason = (
+                f"Identifier '{col}' repeats across rows; splitting randomly across entities causes entity-level leakage."
             )
             confidence = "clear"
 

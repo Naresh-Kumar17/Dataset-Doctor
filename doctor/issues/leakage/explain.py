@@ -47,13 +47,50 @@ def explain_leakage_issue(issue: Issue) -> str:
             f"A tree model will simply split on row position rather than learning genuine causal patterns.\n\n"
             f"**Remediation:** Drop '{col}' or shuffle the dataset order before partitioning."
         )
-    elif subtype == "time_order_risk":
+    elif subtype == "nonlinear_proxy":
+        nmi = ev.get("nmi")
+        cv_s = ev.get("cv_score")
+        metric_parts = []
+        if nmi is not None:
+            metric_parts.append(f"Normalized Mutual Information: {nmi:.2f}")
+        if cv_s is not None:
+            metric_parts.append(f"3-fold CV score: {cv_s:.3f}")
+        metrics_str = f" ({', '.join(metric_parts)})" if metric_parts else corr_text
         return (
-            f"**Temporal Ordering Risk in '{col}':**\n"
-            f"This column represents a monotonically increasing time series. "
+            f"**Non-Linear Target Proxy in '{col}'{metrics_str}:**\n"
+            f"Linear correlation alone missed this relationship, but non-linear mutual information and single-feature "
+            f"decision tree probes show '{col}' strongly predicts '{target}' on its own. "
+            f"This often occurs with folded/squared post-event quantities or rule-derived status codes.\n\n"
+            f"**Remediation:** Drop '{col}' unless verified to be available strictly before prediction time."
+        )
+    elif subtype == "categorical_proxy":
+        u_val = ev.get("theils_u")
+        cv_s = ev.get("cv_score")
+        u_str = f" (Theil's U: {u_val:.2f}, CV: {cv_s:.1%})" if (u_val is not None and cv_s is not None) else ""
+        return (
+            f"**Categorical Post-Event Proxy in '{col}'{u_str}:**\n"
+            f"Category values in '{col}' nearly uniquely determine the target '{target}'. "
+            f"Fields such as disposition codes, payout tiers, or closure reasons are filled after outcomes occur.\n\n"
+            f"**Remediation:** Drop '{col}' before model training."
+        )
+    elif subtype == "group_leak_risk":
+        n_ent = ev.get("entity_count", "multiple")
+        rep = ev.get("repeated_row_share")
+        rep_str = f" ({rep:.0%} repeated entity rows across {n_ent} entities)" if rep is not None else ""
+        return (
+            f"**Entity / Group Overlap Risk in '{col}'{rep_str}:**\n"
+            f"The same entity identifier repeats across multiple records. "
+            f"Random row-level splitting allows a model to memorize entity baselines rather than generalizing to unseen entities.\n\n"
+            f"**Remediation:** Partition train and test splits by group (`GroupShuffleSplit` / `GroupKFold`) on '{col}'."
+        )
+    elif subtype == "time_order_risk":
+        direction = ev.get("direction", "chronological")
+        return (
+            f"**Temporal Ordering Risk in '{col}' ({direction}):**\n"
+            f"This column represents a {direction.replace('_', ' ')} time series. "
             f"Applying random k-fold or random train/test splits lets future records predict past events, "
             f"violating causality and producing misleadingly high validation scores.\n\n"
-            f"**Remediation:** Partition the data using a strict chronological time-split (earliest rows for training, latest for testing)."
+            f"**Remediation:** Partition the data using a strict chronological time-split."
         )
     else:
         return (
@@ -75,13 +112,33 @@ def format_leakage_badge(item: Any) -> str:
         subtype = item.evidence.get("subtype", "")
     elif isinstance(item, dict):
         subtype = item.get("subtype", "")
-        severity = "high" if subtype in ("target_copy", "target_scaled", "target_inverted", "index_leak", "perfect_predictor") else "medium"
+        severity = (
+            "high"
+            if subtype in (
+                "target_copy",
+                "target_scaled",
+                "target_inverted",
+                "index_leak",
+                "perfect_predictor",
+                "nonlinear_proxy",
+                "categorical_proxy",
+            )
+            else "medium"
+        )
     else:
         severity = "low"
         subtype = ""
 
     if subtype == "time_order_risk":
         return '<span class="chip medium" style="background:#FEF3C7;color:#92400E;">TIME-SPLIT RISK</span>'
+    elif subtype == "group_leak_risk":
+        return '<span class="chip medium" style="background:#FEF3C7;color:#92400E;">GROUP-SPLIT RISK</span>'
+    elif subtype == "nonlinear_proxy":
+        chip_cls = "high" if severity == "high" else "medium"
+        return f'<span class="chip {chip_cls}" style="background:#FEE2E2;color:#991B1B;">NON-LINEAR PROXY</span>'
+    elif subtype == "categorical_proxy":
+        chip_cls = "high" if severity == "high" else "medium"
+        return f'<span class="chip {chip_cls}" style="background:#FEE2E2;color:#991B1B;">CATEGORICAL PROXY</span>'
     elif severity == "high":
         return '<span class="chip high" style="background:#FEE2E2;color:#991B1B;">CRITICAL LEAK</span>'
     elif severity == "medium":
