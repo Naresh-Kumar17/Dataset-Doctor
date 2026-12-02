@@ -56,6 +56,23 @@ def explain_outliers_issue(issue: Issue) -> str:
             "Verify data entry protocols or rescale/convert values to null."
         )
 
+    elif subtype == "multivariate_anomaly":
+        cols = ev.get("columns", [])
+        cols_str = ", ".join([f"`{c}`" for c in cols[:6]]) if cols else "numeric features"
+        lines.append("### 🕸️ Multivariate Joint-Space Anomalies")
+        lines.append(
+            f"Found **{count} record{'s' if count != 1 else ''} ({pct:.1%})** that appear normal when viewing "
+            f"each column in isolation, yet diverge strongly in combined feature space ({cols_str})."
+        )
+        lines.append(
+            f"- **Detection Consensus**: Both IsolationForest (max robust Z = {ev.get('max_iso_z', 0):.1f}) "
+            f"and Local Outlier Factor (max LOF = {ev.get('max_lof', 0):.1f}) flagged these points."
+        )
+        lines.append(
+            "\n> **Recommendation Insight**: Inspect flagged records to verify whether they are corrupted merges "
+            "or valid rare edge combinations before dropping from training data."
+        )
+
     else:
         # Extreme tail or statistical outliers
         lines.append(f"### 📈 Extreme Statistical Values in `{col}`")
@@ -107,6 +124,8 @@ def format_outliers_badge(issue: Issue) -> str:
         return f"{count} IMPOSSIBLE (HIGH)"
     elif subtype == "unit_mixup":
         return f"{count} UNIT MIX-UP (MEDIUM)"
+    elif subtype == "multivariate_anomaly":
+        return f"{count} MULTIVARIATE (MEDIUM)"
     elif issue.severity == "high":
         return f"{count} EXTREME (HIGH)"
     elif issue.severity == "medium":
