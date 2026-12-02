@@ -13,6 +13,7 @@ Detects:
    - Strictly 0 flags on binary or categorical columns.
 Implements the Detector interface from doctor/base.py.
 """
+import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 import pandas as pd
@@ -86,6 +87,7 @@ class OutlierDetector(Detector):
 
         target_col = ctx.target_column if ctx else None
         total_rows = len(df)
+        univariate_flagged_rows: set = set()
 
         for col in df.columns:
             series = df[col]
@@ -290,4 +292,133 @@ class OutlierDetector(Detector):
                 )
                 issues.append(issue)
 
+        # Collect all univariately flagged rows before running multivariate anomaly check
+        univariate_flagged_rows: set = set()
+        for existing in issues:
+            ev_ex = existing.evidence or {}
+            for ridx in ev_ex.get("row_indices", []):
+                univariate_flagged_rows.add(ridx)
+
+        mv_issue = self._detect_multivariate_anomalies(
+            df,
+            target_col=target_col,
+            already_flagged=univariate_flagged_rows,
+            random_seed=ctx.random_seed if ctx else 42,
+        )
+        if mv_issue is not None:
+            issues.append(mv_issue)
+
         return issues
+
+    def _detect_multivariate_anomalies(
+        self,
+        df: pd.DataFrame,
+        target_col: Optional[str],
+        already_flagged: set,
+        random_seed: int = 42,
+    ) -> Optional[Issue]:
+        """
+        Detect joint-feature anomalies invisible to single-column checks using
+        IsolationForest + LocalOutlierFactor consensus on robustly scaled continuous columns.
+        """
+        n_rows = len(df)
+        if n_rows < 50:
+            return None
+
+        id_pat = re.compile(r"^(?:id|uuid|guid)$|.*(?:_|-)(?:id|uuid|guid)$")
+        mv_cols: List[str] = []
+        for col in df.columns:
+            if col == target_col or id_pat.match(str(col).lower()):
+                continue
+            s = df[col]
+            if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s) and s.nunique() > 15:
+                mv_cols.append(col)
+
+        if len(mv_cols) < 2:
+            return None
+        if len(mv_cols) > 12:
+            mv_cols = mv_cols[:12]
+
+        X = pd.DataFrame(index=df.index)
+        for c in mv_cols:
+            vals = pd.to_numeric(df[c], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            clean = vals.dropna()
+            if clean.empty:
+                continue
+            med = float(clean.median())
+            mad_scaled = float(np.median(np.abs(clean - med))) * 1.4826
+            std = float(clean.std())
+            scale = mad_scaled if mad_scaled > 1e-9 else (std if std > 1e-9 else 1.0)
+            X[c] = (vals.fillna(med) - med) / scale
+
+        if X.shape[1] < 2:
+            return None
+
+        try:
+            from sklearn.ensemble import IsolationForest
+            from sklearn.neighbors import LocalOutlierFactor
+
+            X_arr = X.to_numpy(dtype=float)
+            # Fit on up to 3000 deterministic rows for sub-100ms scaling
+            if len(X_arr) > 3000:
+                rng = np.random.default_rng(random_seed)
+                fit_idx = rng.choice(len(X_arr), size=3000, replace=False)
+                X_fit = X_arr[fit_idx]
+            else:
+                X_fit = X_arr
+
+            iso = IsolationForest(contamination="auto", random_state=random_seed)
+            iso.fit(X_fit)
+            iso_scores = -iso.score_samples(X_arr)
+            med_iso = float(np.median(iso_scores))
+            mad_iso = float(np.median(np.abs(iso_scores - med_iso))) * 1.4826
+            z_iso = (iso_scores - med_iso) / max(mad_iso, 1e-6)
+
+            n_neighbors = min(20, max(5, len(X_fit) // 10))
+            lof = LocalOutlierFactor(n_neighbors=n_neighbors, novelty=(len(X_arr) > 3000))
+            lof.fit(X_fit)
+            if len(X_arr) > 3000:
+                lof_scores = -lof.score_samples(X_arr)
+            else:
+                lof_scores = -lof.negative_outlier_factor_
+
+            consensus_mask = (z_iso > 6.0) & (lof_scores > 2.5)
+            candidate_indices = [
+                int(df.index[i])
+                for i in np.where(consensus_mask)[0]
+                if int(df.index[i]) not in already_flagged
+            ] if pd.api.types.is_integer_dtype(df.index) else [
+                df.index[i]
+                for i in np.where(consensus_mask)[0]
+                if df.index[i] not in already_flagged
+            ]
+        except Exception:
+            return None
+
+        n_mv = len(candidate_indices)
+        if n_mv == 0 or n_mv > max(5, int(0.03 * n_rows)):
+            return None
+
+        pos_mask = df.index.isin(candidate_indices)
+        sample_vals = df.loc[pos_mask, mv_cols[:4]].head(5).to_dict(orient="records")
+        return Issue(
+            module_id=self.id,
+            column="__multivariate__",
+            severity="medium",
+            certainty="possible",
+            title=f"Multivariate Anomalies: {n_mv} joint-feature outlier{'s' if n_mv != 1 else ''}",
+            description=(
+                f"IsolationForest and Local Outlier Factor consensus detected {n_mv} record{'s' if n_mv != 1 else ''} "
+                f"({n_mv / n_rows:.1%}) with unusual combinations across {len(mv_cols)} numeric features."
+            ),
+            evidence={
+                "subtype": "multivariate_anomaly",
+                "columns": mv_cols,
+                "count": n_mv,
+                "pct": n_mv / n_rows,
+                "row_indices": candidate_indices,
+                "sample_values": sample_vals,
+                "max_iso_z": round(float(np.max(z_iso[pos_mask])), 2),
+                "max_lof": round(float(np.max(lof_scores[pos_mask])), 2),
+            },
+        )
