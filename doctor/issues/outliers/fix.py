@@ -1,18 +1,39 @@
 """
-Dataset Doctor: Outliers Remediation Engine (Phase 8).
+Dataset Doctor: Outliers Remediation Engine.
 Implements principled, leak-free transformations for outlier issues:
 1. set_to_null: Replaces impossible values with NaN so Null Advisor can impute.
 2. clip_iqr: Learns [Q1 - 1.5*IQR, Q3 + 1.5*IQR] strictly from train; clips both train and test.
 3. clip_percentile: Learns [P1, P99] strictly from train; clips both train and test.
 4. log_transform: Applies log1p(x + shift) where shift is learned from train.
-5. drop_rows: Drops outlier rows strictly from TRAIN partition. TEST ROWS ARE NEVER DROPPED.
-6. leave: Preserves original values without modification.
+5. power_transform: Applies train-fitted Yeo-Johnson transform (works on signed & skewed values).
+6. drop_rows: Drops outlier rows strictly from TRAIN partition. TEST ROWS ARE NEVER DROPPED.
+7. leave: Preserves original values without modification.
 """
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
 from doctor.base import Decision, Fixer
+
+
+def _apply_yeo_johnson_np(values: np.ndarray, lam: float, mean: float, scale: float) -> np.ndarray:
+    """Apply scikit-learn compatible Yeo-Johnson transform and z-standardization."""
+    out = np.empty_like(values, dtype=float)
+    pos = values >= 0
+    neg = ~pos
+
+    if abs(lam) < 1e-12:
+        out[pos] = np.log1p(values[pos])
+    else:
+        out[pos] = (np.power(values[pos] + 1.0, lam) - 1.0) / lam
+
+    if abs(lam - 2.0) < 1e-12:
+        out[neg] = -np.log1p(-values[neg])
+    else:
+        out[neg] = -(np.power(1.0 - values[neg], 2.0 - lam) - 1.0) / (2.0 - lam)
+
+    safe_scale = scale if scale > 1e-12 else 1.0
+    return (out - mean) / safe_scale
 
 
 class OutlierFixer(Fixer):
@@ -24,16 +45,29 @@ class OutlierFixer(Fixer):
 
     def fit(self, train_df: pd.DataFrame, decision: Decision) -> Dict[str, Any]:
         """
-        Learns transformation parameters (bounds, quantiles, shifts) strictly from train_df.
+        Learns transformation parameters (bounds, quantiles, shifts, lambdas) strictly from train_df.
         """
         col = decision.column
         option = decision.option_id
         params = decision.params or {}
 
+        if col == "__multivariate__":
+            if option == "drop_rows":
+                if params.get("row_indices"):
+                    drop_ids = [idx for idx in params["row_indices"] if idx in train_df.index]
+                    return {"multivariate": True, "drop_indices": drop_ids}
+                from doctor.issues.outliers.detect import OutlierDetector
+                mv_issue = OutlierDetector()._detect_multivariate_anomalies(
+                    train_df, target_col=params.get("target_column"), already_flagged=set()
+                )
+                drop_ids = list(mv_issue.evidence.get("row_indices", [])) if mv_issue else []
+                return {"multivariate": True, "drop_indices": drop_ids}
+            return {"multivariate": True}
+
         if col not in train_df.columns:
             return {}
 
-        series = train_df[col].dropna()
+        series = pd.to_numeric(train_df[col], errors="coerce").dropna()
         if len(series) == 0:
             return {}
 
@@ -57,8 +91,21 @@ class OutlierFixer(Fixer):
             shift = float(abs(min_val) + 1.0) if min_val < 0 else 0.0
             return {"shift": shift}
 
+        elif option == "power_transform":
+            from sklearn.preprocessing import PowerTransformer
+            pt = PowerTransformer(method="yeo-johnson", standardize=True)
+            pt.fit(vals.reshape(-1, 1))
+            lam = float(pt.lambdas_[0])
+            sc_mean = float(pt._scaler.mean_[0])
+            sc_scale = float(pt._scaler.scale_[0]) if float(pt._scaler.scale_[0]) > 1e-12 else 1.0
+            return {
+                "method": "yeo-johnson",
+                "lambda_": lam,
+                "scaler_mean": sc_mean,
+                "scaler_scale": sc_scale,
+            }
+
         elif option == "set_to_null":
-            # Learn or extract impossible condition
             condition = params.get("condition", "auto")
             min_bound = params.get("min_bound", None)
             max_bound = params.get("max_bound", None)
@@ -70,7 +117,6 @@ class OutlierFixer(Fixer):
             }
 
         elif option == "drop_rows":
-            # Compute train bounds outside of which train rows will be dropped
             q25 = float(np.percentile(vals, 25))
             q75 = float(np.percentile(vals, 75))
             iqr = q75 - q25
@@ -95,16 +141,21 @@ class OutlierFixer(Fixer):
         option = decision.option_id
         out_df = df.copy()
 
+        if col == "__multivariate__":
+            if option == "drop_rows" and not is_test:
+                drop_ids = fitted_params.get("drop_indices", [])
+                if drop_ids:
+                    out_df = out_df.loc[~out_df.index.isin(drop_ids)].copy()
+            return out_df
+
         if col not in out_df.columns or option == "leave":
             return out_df
 
         if option == "set_to_null":
-            # Convert impossible/invalid values to NaN
             min_bound = fitted_params.get("min_bound")
             max_bound = fitted_params.get("max_bound")
             invalid_vals = fitted_params.get("invalid_values", [])
 
-            # Check age rule if col is age
             if col.lower() == "age" or col.lower().endswith("_age"):
                 mask = (out_df[col] < 0) | (out_df[col] > 120)
                 out_df.loc[mask, col] = np.nan
@@ -124,7 +175,6 @@ class OutlierFixer(Fixer):
             elif invalid_vals:
                 out_df.loc[out_df[col].isin(invalid_vals), col] = np.nan
             else:
-                # Default fallback: check physical impossibility
                 if col.lower() in ["age", "height_cm", "salary", "price"]:
                     if col.lower() == "age":
                         out_df.loc[(out_df[col] < 0) | (out_df[col] > 120), col] = np.nan
@@ -142,8 +192,24 @@ class OutlierFixer(Fixer):
             numeric_col = pd.to_numeric(out_df[col], errors="coerce")
             out_df[col] = np.log1p(numeric_col + shift)
 
+        elif option == "power_transform":
+            lam = fitted_params.get("lambda_")
+            sc_mean = fitted_params.get("scaler_mean", 0.0)
+            sc_scale = fitted_params.get("scaler_scale", 1.0)
+            if lam is not None:
+                numeric_col = pd.to_numeric(out_df[col], errors="coerce")
+                valid_mask = numeric_col.notna()
+                res = pd.Series(np.nan, index=out_df.index, dtype=float)
+                if valid_mask.any():
+                    res.loc[valid_mask] = _apply_yeo_johnson_np(
+                        numeric_col.loc[valid_mask].to_numpy(dtype=float),
+                        float(lam),
+                        float(sc_mean),
+                        float(sc_scale),
+                    )
+                out_df[col] = res
+
         elif option == "drop_rows":
-            # STRICT GUARD: Test rows are NEVER dropped!
             if is_test:
                 return out_df
 

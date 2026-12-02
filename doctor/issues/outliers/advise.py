@@ -18,6 +18,7 @@ OUTLIER_SIMPLICITY = {
     "clip_percentile": 1,
     "clip_iqr": 2,
     "log_transform": 3,
+    "power_transform": 3,
     "set_to_null": 4,
     "drop_rows": 5,
 }
@@ -169,6 +170,15 @@ class OutlierAdvisor(Advisor):
             reason = "Unit errors heavily distort metric distances; converting to null or clipping restores scale."
             return shortlist, rule_hits, reason
 
+        if subtype == "multivariate_anomaly":
+            rule_hits.append("RULE_MULTIVARIATE_ANOMALY_REVIEW")
+            shortlist = ["leave", "drop_rows"]
+            reason = (
+                "Joint-feature anomalies often represent rare valid combinations or upstream join errors. "
+                "Leave untouched unless domain checks confirm these rows are corrupted."
+            )
+            return shortlist, rule_hits, reason
+
         # Extreme tail outliers:
         # Check if target is rare (< 20% positive class)
         target_is_rare = False
@@ -191,7 +201,7 @@ class OutlierAdvisor(Advisor):
                             rule_hits.append("RULE_RARE_TARGET_PROTECT_MINORITY_EXTREMES")
 
         if minority_rows_in_outliers or target_is_rare:
-            shortlist = ["leave", "clip_percentile", "log_transform"]
+            shortlist = ["leave", "clip_percentile", "power_transform", "log_transform"]
             reason = (
                 "Extreme values coincide with rare target instances. "
                 "Dropping rows would eliminate critical minority cases; leaving untouched is recommended."
@@ -200,8 +210,15 @@ class OutlierAdvisor(Advisor):
 
         if is_skewed:
             rule_hits.append("RULE_SKEWED_CONTINUOUS_TRANSFORM")
-            shortlist = ["leave", "clip_percentile", "log_transform", "clip_iqr"]
-            reason = "Feature exhibits natural skewness; log transform or percentile clipping tames tail without row loss."
+            has_nonpositive = False
+            if col in train_df.columns:
+                clean_num = pd.to_numeric(train_df[col], errors="coerce").dropna()
+                has_nonpositive = bool((clean_num <= 0).any())
+            if has_nonpositive:
+                shortlist = ["leave", "clip_percentile", "power_transform", "clip_iqr", "log_transform"]
+            else:
+                shortlist = ["leave", "clip_percentile", "log_transform", "power_transform", "clip_iqr"]
+            reason = "Feature exhibits natural skewness; power/log transform or percentile clipping tames tail without row loss."
             return shortlist, rule_hits, reason
 
         rule_hits.append("RULE_SYMMETRIC_TAIL_LEAVE_OR_CLIP")
@@ -309,6 +326,7 @@ class OutlierAdvisor(Advisor):
             "clip_percentile": "Clip to 1st & 99th Percentiles",
             "clip_iqr": "Clip to IQR Bounds (1.5x IQR)",
             "log_transform": "Apply Log1p Transform",
+            "power_transform": "Apply Yeo-Johnson Power Transform",
             "drop_rows": "Drop Outlier Rows (Train Only)",
         }
         return labels.get(opt_id, opt_id.replace("_", " ").title())
@@ -320,6 +338,7 @@ class OutlierAdvisor(Advisor):
             "clip_percentile": "Caps extreme tails to 1st and 99th percentiles learned strictly from train.",
             "clip_iqr": "Caps values exceeding 1.5x IQR to learned training thresholds.",
             "log_transform": "Applies monotonic logarithmic scaling to compress long right-hand tails.",
+            "power_transform": "Applies train-fitted Yeo-Johnson normalization across positive, zero, and negative values.",
             "drop_rows": "Drops outlier rows from train set only. Never drops test rows.",
         }
         return exps.get(opt_id, "")
