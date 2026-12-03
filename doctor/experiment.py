@@ -74,8 +74,15 @@ class MultiModelExperiment:
     """
     Trains and compares multiple model families on a clean, split dataset.
     """
-    def __init__(self, random_seed: int = 42):
+    def __init__(
+        self,
+        random_seed: int = 42,
+        categorical_encoding: str = "onehot",
+        cyclical_dates: bool = False,
+    ):
         self.random_seed = random_seed
+        self.categorical_encoding = categorical_encoding
+        self.cyclical_dates = cyclical_dates
 
     def _prepare_data(
         self,
@@ -144,8 +151,14 @@ class MultiModelExperiment:
         if X_train_raw.shape[1] == 0:
             raise ValueError("No feature columns remaining after dropping target.")
 
-        prep = Preprocessor(max_categories=25, impute_strategy="median")
-        X_train_df = prep.fit_transform(X_train_raw)
+        prep = Preprocessor(
+            max_categories=25,
+            impute_strategy="median",
+            categorical_encoding=self.categorical_encoding,
+            cyclical_dates=self.cyclical_dates,
+            random_seed=self.random_seed,
+        )
+        X_train_df = prep.fit_transform(X_train_raw, y=y_train)
         X_test_df = prep.transform(X_test_raw)
 
         return (

@@ -53,20 +53,34 @@ class Preprocessor:
     """
     Leak-free preprocessor. Fits transformations strictly on train and applies them
     identically to train, validation, or test data without unseen-category collision.
+    Supports one-hot, frequency, CV-smoothed target, and hybrid auto categorical encodings,
+    as well as optional cyclical datetime transforms.
     """
     def __init__(
         self,
         max_categories: Optional[int] = None,
         impute_strategy: str = "median",
         reserve_unknown: bool = True,
+        categorical_encoding: str = "onehot",
+        cyclical_dates: bool = False,
+        random_seed: int = 42,
     ):
         self.max_categories = max_categories
         self.impute_strategy = impute_strategy
         self.reserve_unknown = reserve_unknown
+        self.categorical_encoding = categorical_encoding
+        self.cyclical_dates = cyclical_dates
+        self.random_seed = random_seed
         self.numeric_medians: Dict[str, float] = {}
         self.datetime_cols: List[str] = []
         self.datetime_medians: Dict[str, float] = {}
         self.categorical_cols: List[str] = []
+        self.onehot_cols: List[str] = []
+        self.freq_cols: List[str] = []
+        self.target_encoded_cols: List[str] = []
+        self.freq_maps: Dict[str, Dict[str, float]] = {}
+        self.target_encoder: Any = None
+        self.target_encoded_names: List[str] = []
         self.top_categories: Dict[str, List[str]] = {}
         self.known_categories: Dict[str, List[str]] = {}
         self.numeric_cols: List[str] = []
@@ -74,14 +88,22 @@ class Preprocessor:
 
     def _expand_datetime_col(self, s: pd.Series, col: str) -> Dict[str, pd.Series]:
         dt = pd.to_datetime(s, errors="coerce")
-        return {
+        month = dt.dt.month.astype(float)
+        dow = dt.dt.dayofweek.astype(float)
+        parts: Dict[str, pd.Series] = {
             f"{col}__year": dt.dt.year.astype(float),
-            f"{col}__month": dt.dt.month.astype(float),
+            f"{col}__month": month,
             f"{col}__day": dt.dt.day.astype(float),
-            f"{col}__dayofweek": dt.dt.dayofweek.astype(float),
+            f"{col}__dayofweek": dow,
         }
+        if self.cyclical_dates:
+            parts[f"{col}__month_sin"] = np.sin(2.0 * np.pi * (month - 1.0) / 12.0)
+            parts[f"{col}__month_cos"] = np.cos(2.0 * np.pi * (month - 1.0) / 12.0)
+            parts[f"{col}__dow_sin"] = np.sin(2.0 * np.pi * dow / 7.0)
+            parts[f"{col}__dow_cos"] = np.cos(2.0 * np.pi * dow / 7.0)
+        return parts
 
-    def fit_transform(self, X: pd.DataFrame) -> pd.DataFrame:
+    def fit_transform(self, X: pd.DataFrame, y: Optional[Any] = None) -> pd.DataFrame:
         X_df = X.copy()
         if X_df.shape[1] == 0:
             self.encoded_columns = []
@@ -129,10 +151,92 @@ class Preprocessor:
                 self.datetime_medians[part_name] = med
                 X_df[part_name] = part_series.fillna(med).astype(float)
 
-        # 3. Track known categories for ALL categorical/bool columns with explicit __OTHER__ baseline
+        # 3. Assign categorical encoding channels strictly on training distribution
+        self.onehot_cols = []
+        self.freq_cols = []
+        self.target_encoded_cols = []
+        self.freq_maps = {}
+        self.target_encoder = None
+        self.target_encoded_names = []
         self.top_categories = {}
         self.known_categories = {}
+
+        strategy = (self.categorical_encoding or "onehot").lower()
+        can_target_encode = (y is not None) and (len(X_df) >= 20)
+        card_cutoff = self.max_categories or 20
+
         for col in self.categorical_cols:
+            s_cat = X_df[col].fillna("__MISSING__").astype(str)
+            n_uniq = int(s_cat.nunique())
+            if strategy == "frequency":
+                self.freq_cols.append(col)
+            elif strategy == "target":
+                if can_target_encode:
+                    self.target_encoded_cols.append(col)
+                else:
+                    self.freq_cols.append(col)
+            elif strategy == "auto":
+                if n_uniq > card_cutoff:
+                    if can_target_encode:
+                        self.target_encoded_cols.append(col)
+                    else:
+                        self.freq_cols.append(col)
+                else:
+                    self.onehot_cols.append(col)
+            else:
+                self.onehot_cols.append(col)
+
+        for col in self.freq_cols:
+            s_cat = X_df[col].fillna("__MISSING__").astype(str)
+            vc = s_cat.value_counts(normalize=True)
+            fmap = {str(k): float(v) for k, v in vc.items()}
+            self.freq_maps[col] = fmap
+            X_df = X_df.drop(columns=[col])
+            X_df[f"{col}__freq"] = s_cat.map(fmap).fillna(0.0).astype(float)
+
+        if self.target_encoded_cols and can_target_encode:
+            from sklearn.model_selection import KFold, StratifiedKFold
+            from sklearn.preprocessing import TargetEncoder
+            y_arr = np.asarray(y)
+            if pd.api.types.is_numeric_dtype(pd.Series(y_arr)) and pd.Series(y_arr).nunique() > 20:
+                target_type = "continuous"
+            elif pd.Series(y_arr).nunique() == 2:
+                target_type = "binary"
+            else:
+                target_type = "multiclass"
+
+            te_in = pd.DataFrame({
+                col: X_df[col].fillna("__MISSING__").astype(str)
+                for col in self.target_encoded_cols
+            })
+            n_cv = min(5, max(2, len(X_df) // 4))
+            if target_type in ("binary", "multiclass"):
+                _, counts = np.unique(y_arr, return_counts=True)
+                n_cv = min(n_cv, max(2, int(counts.min())))
+                cv_obj = StratifiedKFold(n_splits=n_cv, shuffle=True, random_state=self.random_seed)
+            else:
+                cv_obj = KFold(n_splits=n_cv, shuffle=True, random_state=self.random_seed)
+            te = TargetEncoder(
+                cv=cv_obj,
+                smooth="auto",
+                target_type=target_type,
+            )
+            te_mat = te.fit_transform(te_in, y_arr)
+            if target_type == "multiclass" and hasattr(te, "classes_"):
+                out_names = [
+                    f"{c}__te_{cls_idx}"
+                    for c in self.target_encoded_cols
+                    for cls_idx in range(len(te.classes_))
+                ]
+            else:
+                out_names = [f"{c}__te" for c in self.target_encoded_cols]
+            self.target_encoder = te
+            self.target_encoded_names = out_names
+            X_df = X_df.drop(columns=self.target_encoded_cols)
+            for idx_col, out_name in enumerate(out_names):
+                X_df[out_name] = te_mat[:, idx_col].astype(float)
+
+        for col in self.onehot_cols:
             s_cat = X_df[col].fillna("__MISSING__").astype(str)
             if self.max_categories is not None and s_cat.nunique() > self.max_categories:
                 known = [str(v) for v in s_cat.value_counts().nlargest(self.max_categories).index.tolist() if str(v) != "__OTHER__"]
@@ -148,9 +252,9 @@ class Preprocessor:
             else:
                 X_df[col] = s_cat
 
-        # 4. One-hot encode categoricals
-        if self.categorical_cols:
-            X_encoded = pd.get_dummies(X_df, columns=self.categorical_cols, drop_first=True, dtype=float)
+        # 4. One-hot encode low-cardinality categoricals
+        if self.onehot_cols:
+            X_encoded = pd.get_dummies(X_df, columns=self.onehot_cols, drop_first=True, dtype=float)
         else:
             X_encoded = X_df
 
@@ -184,8 +288,40 @@ class Preprocessor:
                 X_df[part_name] = part_series.fillna(med).astype(float)
                 dt_part_cols.append(part_name)
 
-        # 3. Apply categorical normalization and explicit unknown mapping
-        for col in self.categorical_cols:
+        # 3a. Frequency-encoded columns
+        freq_out_cols: List[str] = []
+        for col in self.freq_cols:
+            fmap = self.freq_maps.get(col, {})
+            if col in X_df.columns:
+                s_cat = X_df[col].fillna("__MISSING__").astype(str)
+                X_df = X_df.drop(columns=[col])
+            else:
+                s_cat = pd.Series("__MISSING__", index=X_df.index)
+            out_name = f"{col}__freq"
+            X_df[out_name] = s_cat.map(fmap).fillna(0.0).astype(float)
+            freq_out_cols.append(out_name)
+
+        # 3b. Target-encoded columns
+        te_out_cols: List[str] = []
+        if self.target_encoded_cols and self.target_encoder is not None:
+            te_in = pd.DataFrame({
+                col: (
+                    X_df[col].fillna("__MISSING__").astype(str)
+                    if col in X_df.columns
+                    else pd.Series("__MISSING__", index=X_df.index)
+                )
+                for col in self.target_encoded_cols
+            })
+            te_mat = self.target_encoder.transform(te_in)
+            for col in self.target_encoded_cols:
+                if col in X_df.columns:
+                    X_df = X_df.drop(columns=[col])
+            for idx_col, out_name in enumerate(self.target_encoded_names):
+                X_df[out_name] = te_mat[:, idx_col].astype(float)
+                te_out_cols.append(out_name)
+
+        # 3c. One-hot categorical normalization and explicit unknown mapping
+        for col in self.onehot_cols:
             known = self.known_categories.get(col, self.top_categories.get(col, []))
             if col in X_df.columns:
                 s_cat = X_df[col].fillna("__MISSING__").astype(str)
@@ -199,9 +335,9 @@ class Preprocessor:
             else:
                 X_df[col] = s_cat
 
-        ordered_base = self.numeric_cols + dt_part_cols + self.categorical_cols
-        if self.categorical_cols:
-            X_encoded = pd.get_dummies(X_df[ordered_base], columns=self.categorical_cols, drop_first=True, dtype=float)
+        ordered_base = self.numeric_cols + dt_part_cols + freq_out_cols + te_out_cols + self.onehot_cols
+        if self.onehot_cols:
+            X_encoded = pd.get_dummies(X_df[ordered_base], columns=self.onehot_cols, drop_first=True, dtype=float)
         else:
             X_encoded = X_df[ordered_base]
 
