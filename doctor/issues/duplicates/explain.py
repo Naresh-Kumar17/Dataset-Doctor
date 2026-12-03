@@ -54,6 +54,14 @@ def explain_duplicates_issue(evidence: Dict[str, Any], kind: str = "exact") -> s
             f"This suggests the dataset was synthetically oversampled before saving, risking severe test leakage."
         )
 
+    if kind == "cross_split_leakage":
+        overlap_cnt = evidence.get("overlap_count", 0)
+        overlap_pct = evidence.get("overlap_pct", 0.0)
+        return (
+            f"Cross-split duplicate leakage: {overlap_cnt} test row(s) ({overlap_pct:.1f}% of test partition) "
+            f"match records present in training data. Models will appear artificially strong by memorizing training rows."
+        )
+
     return "Duplicate data detected."
 
 
@@ -70,4 +78,6 @@ def format_duplicates_badge(evidence: Dict[str, Any]) -> str:
         return f"{evidence.get('duplicate_id_count', 0)} duplicate IDs"
     if kind == "pre_balanced":
         return f"Pre-balanced ({evidence.get('target_ratio_str', '50/50')})"
+    if kind == "cross_split_leakage":
+        return f"{evidence.get('overlap_count', 0)} cross-split leaks"
     return "Duplicate issue"

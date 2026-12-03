@@ -142,6 +142,32 @@ class DuplicateAdvisor(Advisor):
                 confidence="clear",
             )
 
+        elif kind == "cross_split_leakage":
+            options = [
+                Option(
+                    id="deduplicate_before_split",
+                    label="Deduplicate Full Data Before Splitting (Recommended)",
+                    params={},
+                    explanation="Remove duplicate records before partitioning train and test splits so identical observations never appear in both sets.",
+                ),
+                Option(
+                    id="leave",
+                    label="Acknowledge Overlap (Do Nothing)",
+                    params={},
+                    explanation="Retain partitions as provided.",
+                ),
+            ]
+            return Recommendation(
+                issue=issue,
+                recommended="deduplicate_before_split",
+                reason=(
+                    "Normalized or exact feature overlap between training and test partitions inflates validation metrics."
+                ),
+                rule_hits=["cross_split_duplicate_leakage", "deduplicate_before_split"],
+                options=options,
+                confidence="clear",
+            )
+
         # Fallback default
         return Recommendation(
             issue=issue,
