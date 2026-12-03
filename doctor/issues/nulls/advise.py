@@ -23,9 +23,11 @@ SIMPLICITY_ORDER = {
     "constant": 3,
     "missing_label": 3,
     "ffill_interpolate": 4,
-    "add_indicator": 5,
-    "drop_rows": 6,
-    "drop_column": 7,
+    "knn": 4,
+    "iterative": 5,
+    "add_indicator": 6,
+    "drop_rows": 7,
+    "drop_column": 8,
 }
 
 
@@ -179,15 +181,28 @@ class NullAdvisor(Advisor):
 
         # Case 4: Numeric distributions
         if is_numeric:
+            other_num_predictors = [
+                c for c in df.columns
+                if c != col
+                and c != target
+                and pd.api.types.is_numeric_dtype(df[c])
+                and not pd.api.types.is_bool_dtype(df[c])
+                and c.lower() != "id"
+                and not c.lower().endswith("_id")
+            ]
             if abs(skewness) > 1.0:
                 rules.append(f"Rule: Numeric skewed distribution (skew = {skewness:.2f})")
                 shortlist = ["median", "mean"]
+                if len(other_num_predictors) >= 1 and total_rows >= 30:
+                    shortlist.extend(["knn", "iterative"])
                 if missing_pct < 0.05 and total_rows >= 500:
                     shortlist.append("drop_rows")
                 primary_reason = f"Numeric distribution is skewed (skewness = {skewness:.2f}); median is preferred as mean gets distorted by outliers."
             else:
                 rules.append(f"Rule: Numeric symmetric distribution (skew = {skewness:.2f})")
                 shortlist = ["mean", "median"]
+                if len(other_num_predictors) >= 1 and total_rows >= 30:
+                    shortlist.extend(["knn", "iterative"])
                 if missing_pct < 0.05 and total_rows >= 500:
                     shortlist.append("drop_rows")
                 primary_reason = f"Numeric distribution is roughly symmetric (skewness = {skewness:.2f}); mean and median yield comparable results."
@@ -230,11 +245,12 @@ class NullAdvisor(Advisor):
         n_total_rows = len(train_df)
 
         for opt_id in options:
+            opt_params = {"target_column": target} if opt_id in ("knn", "iterative") else {}
             decision = Decision(
                 issue_id="null_eval",
                 column=col,
                 option_id=opt_id,
-                params={},
+                params=opt_params,
                 decided_by="user",
             )
 
@@ -393,6 +409,8 @@ class NullAdvisor(Advisor):
             "constant": "Fill with Constant",
             "missing_label": "Category 'MISSING'",
             "ffill_interpolate": "Forward-Fill / Interpolate",
+            "knn": "KNN Multivariate Impute",
+            "iterative": "Iterative (MICE Ridge) Impute",
             "add_indicator": "Add Missing Indicator",
             "leave": "Leave as-is (NaN)",
         }
@@ -408,6 +426,8 @@ class NullAdvisor(Advisor):
             "constant": "Imputes missing values with a designated fixed value.",
             "missing_label": "Encodes missingness as a new explicit category 'MISSING'.",
             "ffill_interpolate": "Fills missing values using time-ordered forward fill or linear interpolation.",
+            "knn": "Imputes missing values from nearest complete training neighbors across correlated numeric features.",
+            "iterative": "Fits multivariate Ridge regression (MICE equilibrium) strictly on training predictors.",
             "add_indicator": "Adds a binary was_missing column and imputes the feature.",
             "leave": "Preserves missing values without modification.",
         }

@@ -1,17 +1,112 @@
 """
 Dataset Doctor: Missing Values Transformer & Fixer.
-Rules (Phase 4):
+Rules:
 - fit() learns parameters strictly from training data only.
 - transform() applies learned parameters to train or test.
 - Row-dropping is strictly restricted to train sets; test rows are NEVER dropped.
 - On test data when drop_rows was selected for train, missing test values are filled
   with the train-fitted fallback to preserve test set row counts and schema integrity.
 - Test values change ONLY in cells that were null (or confirmed tokens/sentinels).
+- Multivariate strategies (knn, iterative) fit predictors strictly on train and exclude the target column.
 """
+import re as _re
 from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 from doctor.base import Decision, Fixer
+
+_ID_NAME_RE = _re.compile(r"^(?:id|uuid|guid)$|.*(?:_|-)(?:id|uuid|guid)$")
+
+
+def _select_numeric_predictors(
+    df: pd.DataFrame,
+    target_col_excluded: Optional[str],
+    exclude_extra: Optional[set] = None,
+    max_cols: int = 15,
+) -> List[str]:
+    exclude = set(exclude_extra or set())
+    if target_col_excluded:
+        exclude.add(target_col_excluded)
+
+    cols: List[str] = []
+    for c in df.columns:
+        if c in exclude or _ID_NAME_RE.match(str(c).lower()):
+            continue
+        s = df[c]
+        if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
+            clean = pd.to_numeric(s, errors="coerce").dropna()
+            if len(clean) >= 3 and clean.nunique() >= 2:
+                cols.append(c)
+        if len(cols) >= max_cols:
+            break
+    return cols
+
+
+def _knn_impute_rows(
+    df_out: pd.DataFrame,
+    col: str,
+    null_mask: pd.Series,
+    fitted: Dict[str, Any],
+) -> pd.Series:
+    feat_cols: List[str] = fitted.get("feature_cols", [])
+    donor_X = fitted.get("donor_X")
+    donor_y = fitted.get("donor_y")
+    fallback = fitted.get("fallback_median", 0.0)
+    pred_medians = fitted.get("pred_medians", {})
+    pred_scales = fitted.get("pred_scales", {})
+    k = int(fitted.get("n_neighbors", 5))
+
+    result = pd.to_numeric(df_out[col], errors="coerce").astype(float)
+    if not null_mask.any():
+        return result
+
+    available = [c for c in feat_cols if c in df_out.columns]
+    if not available or not donor_X or not donor_y:
+        return result.fillna(fallback)
+
+    col_indices = [feat_cols.index(c) for c in available]
+    D_X = np.asarray(donor_X, dtype=float)[:, col_indices]
+    D_y = np.asarray(donor_y, dtype=float)
+    D_obs = ~np.isnan(D_X)
+    D_clean = np.where(D_obs, D_X, 0.0)
+
+    q_df = pd.DataFrame(index=df_out.index[null_mask])
+    for c in available:
+        med = float(pred_medians.get(c, 0.0))
+        scale = float(pred_scales.get(c, 1.0)) or 1.0
+        vals = pd.to_numeric(df_out.loc[null_mask, c], errors="coerce").to_numpy(dtype=float)
+        q_df[c] = np.where(np.isnan(vals), np.nan, (vals - med) / scale)
+
+    Q = q_df[available].to_numpy(dtype=float)
+    preds = np.empty(len(Q), dtype=float)
+    k_eff = max(1, min(k, len(D_y)))
+
+    for i in range(len(Q)):
+        q_row = Q[i]
+        q_obs = ~np.isnan(q_row)
+        if not q_obs.any():
+            preds[i] = float(fallback)
+            continue
+        common = D_obs & q_obs[None, :]
+        valid_counts = common.sum(axis=1)
+        valid_donors = valid_counts > 0
+        if not valid_donors.any():
+            preds[i] = float(fallback)
+            continue
+        diff = np.where(common[valid_donors], D_clean[valid_donors] - np.where(q_obs, q_row, 0.0)[None, :], 0.0)
+        sq_dist = (diff ** 2).sum(axis=1) / valid_counts[valid_donors]
+        dists = np.sqrt(sq_dist)
+        top_idx = np.argsort(dists)[:k_eff]
+        top_d = dists[top_idx]
+        top_y = D_y[valid_donors][top_idx]
+        if np.any(top_d <= 1e-12):
+            preds[i] = float(np.mean(top_y[top_d <= 1e-12]))
+        else:
+            weights = 1.0 / top_d
+            preds[i] = float(np.sum(weights * top_y) / np.sum(weights))
+
+    result.loc[null_mask] = preds
+    return result
 
 
 class NullFixer(Fixer):
@@ -130,6 +225,101 @@ class NullFixer(Fixer):
             fallback = train_median if is_numeric else train_mode
             fitted["fallback"] = fallback
 
+        elif option == "knn":
+            target_col = params.get("target_column")
+            feat_cols = _select_numeric_predictors(train_df, col, exclude_extra={target_col} if target_col else None)
+            obs_mask = pd.to_numeric(series, errors="coerce").notna() if is_numeric else pd.Series(False, index=train_df.index)
+            fallback = float(train_median if train_median is not None else 0.0)
+            if not is_numeric or not feat_cols or int(obs_mask.sum()) < 3:
+                fitted["fallback_median"] = fallback
+                fitted["feature_cols"] = []
+                fitted["donor_X"] = []
+                fitted["donor_y"] = []
+            else:
+                train_sub = train_df.loc[obs_mask]
+                if len(train_sub) > 300:
+                    idx = np.linspace(0, len(train_sub) - 1, num=300, dtype=int)
+                    train_sub = train_sub.iloc[idx]
+                pred_medians: Dict[str, float] = {}
+                pred_scales: Dict[str, float] = {}
+                scaled_cols: List[np.ndarray] = []
+                for c in feat_cols:
+                    vals_c = pd.to_numeric(train_df[c], errors="coerce")
+                    clean_c = vals_c.dropna()
+                    med_c = float(clean_c.median()) if not clean_c.empty else 0.0
+                    std_c = float(clean_c.std()) if not clean_c.empty else 1.0
+                    scale_c = std_c if std_c > 1e-9 else 1.0
+                    pred_medians[c] = med_c
+                    pred_scales[c] = scale_c
+                    sub_vals = pd.to_numeric(train_sub[c], errors="coerce").to_numpy(dtype=float)
+                    scaled_cols.append(np.where(np.isnan(sub_vals), np.nan, (sub_vals - med_c) / scale_c))
+                donor_mat = np.column_stack(scaled_cols)
+                donor_X_list = [
+                    [None if np.isnan(v) else round(float(v), 6) for v in row]
+                    for row in donor_mat
+                ]
+                donor_y_list = [float(v) for v in pd.to_numeric(series.loc[train_sub.index], errors="coerce").to_numpy(dtype=float)]
+                fitted.update({
+                    "feature_cols": feat_cols,
+                    "pred_medians": pred_medians,
+                    "pred_scales": pred_scales,
+                    "donor_X": donor_X_list,
+                    "donor_y": donor_y_list,
+                    "n_neighbors": int(params.get("n_neighbors", min(5, max(1, len(donor_y_list))))),
+                    "fallback_median": fallback,
+                })
+
+        elif option == "iterative":
+            target_col = params.get("target_column")
+            feat_cols = _select_numeric_predictors(train_df, col, exclude_extra={target_col} if target_col else None)
+            obs_mask = pd.to_numeric(series, errors="coerce").notna() if is_numeric else pd.Series(False, index=train_df.index)
+            fallback = float(train_median if train_median is not None else 0.0)
+            if not is_numeric or not feat_cols or int(obs_mask.sum()) < 3:
+                fitted.update({
+                    "feature_cols": [],
+                    "pred_medians": {},
+                    "pred_scales": {},
+                    "coef": [],
+                    "intercept": fallback,
+                    "fallback_median": fallback,
+                })
+            else:
+                from sklearn.experimental import enable_iterative_imputer  # noqa: F401
+                from sklearn.impute import IterativeImputer
+                from sklearn.linear_model import Ridge
+
+                pred_medians = {}
+                pred_scales = {}
+                X_tr_df = pd.DataFrame(index=train_df.index)
+                for c in feat_cols:
+                    vals_c = pd.to_numeric(train_df[c], errors="coerce")
+                    clean_c = vals_c.dropna()
+                    med_c = float(clean_c.median()) if not clean_c.empty else 0.0
+                    std_c = float(clean_c.std()) if not clean_c.empty else 1.0
+                    scale_c = std_c if std_c > 1e-9 else 1.0
+                    pred_medians[c] = med_c
+                    pred_scales[c] = scale_c
+                    X_tr_df[c] = (vals_c - med_c) / scale_c
+
+                y_col = pd.to_numeric(series, errors="coerce")
+                joint_df = X_tr_df.copy()
+                joint_df[col] = y_col
+                mice = IterativeImputer(estimator=Ridge(alpha=1.0), max_iter=10, initial_strategy="median", random_state=42)
+                joint_imp = mice.fit_transform(joint_df.to_numpy(dtype=float))
+                X_imp = joint_imp[obs_mask.to_numpy(), : len(feat_cols)]
+                y_obs = y_col.loc[obs_mask].to_numpy(dtype=float)
+
+                reg = Ridge(alpha=1.0)
+                reg.fit(X_imp, y_obs)
+                fitted.update({
+                    "feature_cols": feat_cols,
+                    "pred_medians": pred_medians,
+                    "pred_scales": pred_scales,
+                    "coef": [float(w) for w in reg.coef_],
+                    "intercept": float(reg.intercept_),
+                    "fallback_median": fallback,
+                })
+
         elif option == "leave":
             pass
 
@@ -203,5 +393,45 @@ class NullFixer(Fixer):
                 )
             else:
                 df_out[col] = df_out[col].ffill().bfill().fillna(fallback if fallback is not None else "MISSING")
+
+        elif option == "knn":
+            if not fitted.get("is_numeric"):
+                df_out[col] = df_out[col].fillna(fitted.get("train_mode", "UNKNOWN"))
+            else:
+                col_num = pd.to_numeric(df_out[col], errors="coerce")
+                null_mask = col_num.isna()
+                if null_mask.any():
+                    df_out[col] = _knn_impute_rows(df_out, col, null_mask, fitted)
+
+        elif option == "iterative":
+            if not fitted.get("is_numeric"):
+                df_out[col] = df_out[col].fillna(fitted.get("train_mode", "UNKNOWN"))
+            else:
+                col_num = pd.to_numeric(df_out[col], errors="coerce").astype(float)
+                null_mask = col_num.isna()
+                feat_cols = fitted.get("feature_cols", [])
+                coef = fitted.get("coef", [])
+                intercept = float(fitted.get("intercept", fitted.get("fallback_median", 0.0)))
+                fallback = float(fitted.get("fallback_median", 0.0))
+                if null_mask.any():
+                    available = [c for c in feat_cols if c in df_out.columns]
+                    if len(available) == len(feat_cols) and feat_cols and len(coef) == len(feat_cols):
+                        pred_medians = fitted.get("pred_medians", {})
+                        pred_scales = fitted.get("pred_scales", {})
+                        X_q = np.column_stack([
+                            (
+                                pd.to_numeric(df_out.loc[null_mask, c], errors="coerce")
+                                .fillna(float(pred_medians.get(c, 0.0)))
+                                .to_numpy(dtype=float)
+                                - float(pred_medians.get(c, 0.0))
+                            )
+                            / (float(pred_scales.get(c, 1.0)) or 1.0)
+                            for c in feat_cols
+                        ])
+                        preds = intercept + X_q @ np.asarray(coef, dtype=float)
+                        col_num.loc[null_mask] = preds
+                    else:
+                        col_num = col_num.fillna(fallback)
+                    df_out[col] = col_num
 
         return df_out
