@@ -284,11 +284,18 @@ class RemediationPipeline:
                 lines.append(f'        data[{repr(col)}] = data[{repr(col)}].fillna({fb_repr})')
 
             elif s.issue_id.startswith("outlier") and opt == "drop_rows":
-                lower = params.get("lower")
-                upper = params.get("upper")
-                lines.append('    if not is_test:')
-                lines.append(f'        if {repr(col)} in data.columns:')
-                lines.append(f'            data = data[data[{repr(col)}].isna() | ((data[{repr(col)}] >= {lower}) & (data[{repr(col)}] <= {upper}))].copy()')
+                if col == "__multivariate__":
+                    drop_ids = params.get("drop_indices", [])
+                    lines.append('    if not is_test:')
+                    lines.append(f'        _mv_drop = set({repr(drop_ids)})')
+                    lines.append('        if _mv_drop:')
+                    lines.append('            data = data.loc[~data.index.isin(_mv_drop)].copy()')
+                else:
+                    lower = params.get("lower")
+                    upper = params.get("upper")
+                    lines.append('    if not is_test:')
+                    lines.append(f'        if {repr(col)} in data.columns:')
+                    lines.append(f'            data = data[data[{repr(col)}].isna() | ((data[{repr(col)}] >= {lower}) & (data[{repr(col)}] <= {upper}))].copy()')
 
             elif opt == "drop_column":
                 lines.append(f'    if {repr(col)} in data.columns:')
@@ -314,6 +321,77 @@ class RemediationPipeline:
                     lines.append(f'        data[{repr(col)}] = data[{repr(col)}].interpolate(method="linear", limit_direction="both").ffill().bfill().fillna({repr(fallback)})')
                 else:
                     lines.append(f'        data[{repr(col)}] = data[{repr(col)}].ffill().bfill().fillna({repr(fallback)})')
+
+            elif opt == "knn":
+                feat_cols = params.get("feature_cols", [])
+                donor_X = params.get("donor_X", [])
+                donor_y = params.get("donor_y", [])
+                fallback = params.get("fallback_median", 0.0)
+                pred_medians = params.get("pred_medians", {})
+                pred_scales = params.get("pred_scales", {})
+                k_val = int(params.get("n_neighbors", 5))
+                lines.append(f'    if {repr(col)} in data.columns:')
+                lines.append(f'        _knn_num = pd.to_numeric(data[{repr(col)}], errors="coerce").astype(float)')
+                lines.append('        _knn_null = _knn_num.isna()')
+                lines.append('        if _knn_null.any():')
+                if feat_cols and donor_X and donor_y:
+                    lines.append(f'            _feat_cols = {repr(feat_cols)}')
+                    lines.append('            _avail = [c for c in _feat_cols if c in data.columns]')
+                    lines.append(f'            _donor_X_all = np.array([[np.nan if v is None else v for v in r] for r in {repr(donor_X)}], dtype=float)')
+                    lines.append(f'            _donor_y = np.asarray({repr(donor_y)}, dtype=float)')
+                    lines.append(f'            _p_med = {repr(pred_medians)}')
+                    lines.append(f'            _p_sc = {repr(pred_scales)}')
+                    lines.append('            if not _avail:')
+                    lines.append(f'                _knn_num = _knn_num.fillna({repr(fallback)})')
+                    lines.append('            else:')
+                    lines.append('                _c_idx = [_feat_cols.index(c) for c in _avail]')
+                    lines.append('                _DX = _donor_X_all[:, _c_idx]')
+                    lines.append('                _Dobs = ~np.isnan(_DX)')
+                    lines.append('                _Dc = np.where(_Dobs, _DX, 0.0)')
+                    lines.append('                _Q = np.column_stack([((pd.to_numeric(data.loc[_knn_null, c], errors="coerce").to_numpy(dtype=float) - float(_p_med.get(c, 0.0))) / (float(_p_sc.get(c, 1.0)) or 1.0)) for c in _avail])')
+                    lines.append('                _preds = np.empty(len(_Q), dtype=float)')
+                    lines.append(f'                _k_eff = max(1, min({k_val}, len(_donor_y)))')
+                    lines.append('                for _i, _qrow in enumerate(_Q):')
+                    lines.append('                    _qobs = ~np.isnan(_qrow)')
+                    lines.append('                    _com = _Dobs & _qobs[None, :]')
+                    lines.append('                    _cnt = _com.sum(axis=1)')
+                    lines.append('                    _vd = _cnt > 0')
+                    lines.append('                    if not _qobs.any() or not _vd.any():')
+                    lines.append(f'                        _preds[_i] = float({repr(fallback)})')
+                    lines.append('                    else:')
+                    lines.append('                        _diff = np.where(_com[_vd], _Dc[_vd] - np.where(_qobs, _qrow, 0.0)[None, :], 0.0)')
+                    lines.append('                        _dist = np.sqrt((_diff ** 2).sum(axis=1) / _cnt[_vd])')
+                    lines.append('                        _ti = np.argsort(_dist)[:_k_eff]')
+                    lines.append('                        _td = _dist[_ti]; _ty = _donor_y[_vd][_ti]')
+                    lines.append('                        _preds[_i] = float(np.mean(_ty[_td <= 1e-12])) if np.any(_td <= 1e-12) else float(np.sum((1.0 / _td) * _ty) / np.sum(1.0 / _td))')
+                    lines.append('                _knn_num.loc[_knn_null] = _preds')
+                else:
+                    lines.append(f'            _knn_num = _knn_num.fillna({repr(fallback)})')
+                lines.append(f'        data[{repr(col)}] = _knn_num')
+
+            elif opt == "iterative":
+                feat_cols = params.get("feature_cols", [])
+                coef = params.get("coef", [])
+                intercept = params.get("intercept", params.get("fallback_median", 0.0))
+                fallback = params.get("fallback_median", 0.0)
+                pred_medians = params.get("pred_medians", {})
+                pred_scales = params.get("pred_scales", {})
+                lines.append(f'    if {repr(col)} in data.columns:')
+                lines.append(f'        _it_num = pd.to_numeric(data[{repr(col)}], errors="coerce").astype(float)')
+                lines.append('        _it_null = _it_num.isna()')
+                lines.append('        if _it_null.any():')
+                if feat_cols and len(coef) == len(feat_cols):
+                    lines.append(f'            _it_cols = {repr(feat_cols)}')
+                    lines.append('            if all(c in data.columns for c in _it_cols):')
+                    lines.append(f'                _p_med = {repr(pred_medians)}')
+                    lines.append(f'                _p_sc = {repr(pred_scales)}')
+                    lines.append('                _Xq = np.column_stack([((pd.to_numeric(data.loc[_it_null, c], errors="coerce").fillna(float(_p_med.get(c, 0.0))).to_numpy(dtype=float) - float(_p_med.get(c, 0.0))) / (float(_p_sc.get(c, 1.0)) or 1.0)) for c in _it_cols])')
+                    lines.append(f'                _it_num.loc[_it_null] = {float(intercept)!r} + _Xq @ np.asarray({repr(coef)}, dtype=float)')
+                    lines.append('            else:')
+                    lines.append(f'                _it_num = _it_num.fillna({repr(fallback)})')
+                else:
+                    lines.append(f'            _it_num = _it_num.fillna({repr(fallback)})')
+                lines.append(f'        data[{repr(col)}] = _it_num')
 
             elif opt == "keep_first":
                 lines.append('    if not is_test:')
@@ -408,6 +486,25 @@ class RemediationPipeline:
                 lines.append(f'    if {repr(col)} in data.columns:')
                 lines.append(f'        data[{repr(col)}] = np.log1p(pd.to_numeric(data[{repr(col)}], errors="coerce") + {shift})')
 
+            elif opt == "power_transform":
+                lam = params.get("lambda_")
+                sc_mean = params.get("scaler_mean", 0.0)
+                sc_scale = params.get("scaler_scale", 1.0)
+                if lam is not None:
+                    lines.append(f'    if {repr(col)} in data.columns:')
+                    lines.append(f'        _pt_num = pd.to_numeric(data[{repr(col)}], errors="coerce")')
+                    lines.append('        _pt_mask = _pt_num.notna()')
+                    lines.append('        if _pt_mask.any():')
+                    lines.append('            _v = _pt_num.loc[_pt_mask].to_numpy(dtype=float)')
+                    lines.append('            _out = np.empty_like(_v, dtype=float)')
+                    lines.append('            _pos = _v >= 0')
+                    lines.append(f'            _lam = {float(lam)!r}')
+                    lines.append('            _out[_pos] = np.log1p(_v[_pos]) if abs(_lam) < 1e-12 else (np.power(_v[_pos] + 1.0, _lam) - 1.0) / _lam')
+                    lines.append('            _out[~_pos] = -np.log1p(-_v[~_pos]) if abs(_lam - 2.0) < 1e-12 else -(np.power(1.0 - _v[~_pos], 2.0 - _lam) - 1.0) / (2.0 - _lam)')
+                    lines.append(f'            _res = pd.Series(np.nan, index=data.index, dtype=float)')
+                    lines.append(f'            _res.loc[_pt_mask] = (_out - {float(sc_mean)!r}) / {float(sc_scale if sc_scale > 1e-12 else 1.0)!r}')
+                    lines.append(f'            data[{repr(col)}] = _res')
+
             elif opt == "random_oversample":
                 lines.append('    if not is_test:')
                 lines.append(f'        if {repr(col)} in data.columns:')
@@ -437,7 +534,7 @@ class RemediationPipeline:
                 lines.append('            data = pd.DataFrame(_X_res, columns=_X.columns)')
                 lines.append(f'            data[{repr(col)}] = _y_res')
 
-            elif opt in ("threshold_tuning", "leave", "keep_with_acknowledgement", "time_split"):
+            elif opt in ("threshold_tuning", "leave", "keep_with_acknowledgement", "time_split", "group_split"):
                 lines.append(f'    # Strategy "{opt}" on {repr(col)} preserves natural data distribution.')
 
             lines.append('')
