@@ -1,13 +1,16 @@
 """
-Dataset Doctor: Duplicates Detector (Phase 5).
+Dataset Doctor: Duplicates Detector.
 Detects:
 1. Exact duplicate rows (count, percent, affected rows).
-2. Near-duplicate rows (differing only by casing, whitespace, or tiny numeric differences).
+2. Near-duplicate rows (casing, whitespace, float tolerance, and blocked fuzzy text similarity).
 3. Conflicting duplicate rows (identical features, different target labels).
 4. Duplicate identifiers in ID-like columns.
 5. Pre-balanced dataset warning (50/50 class ratio with repeated minority feature vectors).
+6. Cross-split duplicate leakage helper between train and test partitions.
 Implements the Detector interface from doctor/base.py.
 """
+import difflib
+import re as _re
 from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 import pandas as pd
@@ -110,21 +113,40 @@ class DuplicateDetector(Detector):
                     )
 
         # ---------------------------------------------------------------------
-        # 3. Near-Duplicate Rows (casing, whitespace, tiny float differences)
+        # 3. Near-Duplicate Rows (casing, whitespace, float tolerance, fuzzy text)
         # ---------------------------------------------------------------------
         df_norm = self._normalize_dataframe_for_near_check(df)
         norm_surplus_mask = df_norm.duplicated(keep="first")
         # Near duplicates are surplus in normalized data but NOT exact duplicates in original data
         near_surplus_mask = norm_surplus_mask & (~exact_surplus_mask)
-        near_count = int(near_surplus_mask.sum())
+        near_indices = list(df.index[near_surplus_mask])
+        variation_types: List[str] = ["case / whitespace / rounding"] if near_indices else []
+
+        extra_near_idx, extra_vars = self._detect_extended_near_duplicates(
+            df_norm=df_norm,
+            raw_df=df,
+            already_surplus_mask=(exact_surplus_mask | near_surplus_mask),
+            target_col=target_col,
+        )
+        if extra_near_idx:
+            seen_idx = set(near_indices)
+            for idx in extra_near_idx:
+                if idx not in seen_idx:
+                    near_indices.append(idx)
+                    seen_idx.add(idx)
+            for vt in extra_vars:
+                if vt not in variation_types:
+                    variation_types.append(vt)
+
+        near_count = len(near_indices)
 
         if near_count > 0:
             evidence_near = {
                 "kind": "near",
                 "total_rows": total_rows,
                 "near_duplicate_count": near_count,
-                "variation_types": ["case / whitespace / numeric tolerance"],
-                "affected_row_indices": df.index[near_surplus_mask].tolist()[:100],
+                "variation_types": variation_types,
+                "affected_row_indices": near_indices[:100],
             }
             desc_near = explain_duplicates_issue(evidence_near, kind="near")
             issues.append(
@@ -234,11 +256,161 @@ class DuplicateDetector(Detector):
         for col in df.columns:
             s = df[col]
             if pd.api.types.is_string_dtype(s.dtype) or s.dtype == object:
-                # String normalization: strip whitespace and convert to lowercase
                 df_norm[col] = s.astype(str).str.strip().str.lower()
             elif pd.api.types.is_float_dtype(s.dtype):
-                # Float normalization: round to 4 decimal places to catch precision fuzz
                 df_norm[col] = s.round(4)
             else:
                 df_norm[col] = s
         return df_norm
+
+    def _detect_extended_near_duplicates(
+        self,
+        df_norm: pd.DataFrame,
+        raw_df: pd.DataFrame,
+        already_surplus_mask: pd.Series,
+        target_col: Optional[str] = None,
+    ) -> Tuple[List[Any], List[str]]:
+        """
+        Detect additional near-duplicates via:
+        1. Scale-invariant continuous float tolerance within exact anchor groups.
+        2. Blocked fuzzy text similarity when differing strings preserve identical numeric digits.
+        """
+        n_rows = len(df_norm)
+        if n_rows < 2 or n_rows > 5000:
+            return [], []
+
+        work = df_norm.loc[~already_surplus_mask]
+        if len(work) < 2:
+            return [], []
+
+        id_pat = _re.compile(r"^(?:id|uuid|guid)$|.*(?:_|-)(?:id|uuid|guid)$")
+        float_cols = [
+            c for c in raw_df.columns
+            if c != target_col
+            and not id_pat.match(str(c).lower())
+            and pd.api.types.is_float_dtype(raw_df[c].dtype)
+            and raw_df[c].dropna().std() > 1e-8
+            and raw_df[c].nunique() > 10
+        ]
+        str_cols = [
+            c for c in raw_df.columns
+            if c != target_col
+            and not id_pat.match(str(c).lower())
+            and (pd.api.types.is_string_dtype(raw_df[c].dtype) or raw_df[c].dtype == object)
+            and raw_df[c].nunique() > 2
+        ]
+
+        found_indices: List[Any] = []
+        found_set: Set[Any] = set()
+        variations: List[str] = []
+
+        # 1. Scale-invariant float tolerance within exact non-float anchor groups
+        non_float_cols = [c for c in raw_df.columns if c not in float_cols]
+        if float_cols and non_float_cols:
+            scales = {c: float(raw_df[c].dropna().std()) for c in float_cols}
+            grouped = work.groupby(non_float_cols, dropna=False, sort=False)
+            for _, grp_idx in grouped.groups.items():
+                if not (2 <= len(grp_idx) <= 40):
+                    continue
+                idx_list = list(grp_idx)
+                sub_f = raw_df.loc[idx_list, float_cols].to_numpy(dtype=float)
+                std_vec = np.asarray([scales[c] for c in float_cols], dtype=float)
+                seen_pair_drop: Set[Any] = set()
+                for i in range(len(idx_list)):
+                    if idx_list[i] in seen_pair_drop:
+                        continue
+                    for j in range(i + 1, len(idx_list)):
+                        if idx_list[j] in seen_pair_drop:
+                            continue
+                        diffs = np.abs(sub_f[i] - sub_f[j])
+                        # Ignore rows where any column NaN status disagrees
+                        if np.any(np.isnan(sub_f[i]) != np.isnan(sub_f[j])):
+                            continue
+                        valid_d = np.where(np.isnan(sub_f[i]), 0.0, diffs / std_vec)
+                        if float(np.max(valid_d)) <= 0.015:
+                            seen_pair_drop.add(idx_list[j])
+                            if idx_list[j] not in found_set:
+                                found_indices.append(idx_list[j])
+                                found_set.add(idx_list[j])
+                            if "numeric tolerance" not in variations:
+                                variations.append("numeric tolerance")
+
+        # 2. Blocked fuzzy text near-duplicates (requires at least 2 anchor columns so unrelated entities never match)
+        for text_col in str_cols:
+            anchor_cols = [c for c in raw_df.columns if c != text_col]
+            if len(anchor_cols) < 2:
+                continue
+            grouped = work.groupby(anchor_cols, dropna=False, sort=False)
+            for _, grp_idx in grouped.groups.items():
+                if not (2 <= len(grp_idx) <= 30):
+                    continue
+                idx_list = list(grp_idx)
+                texts = [str(work.at[ridx, text_col]) for ridx in idx_list]
+                digits = [_re.findall(r"\d+", t) for t in texts]
+                for i in range(len(idx_list)):
+                    if len(texts[i]) < 4:
+                        continue
+                    for j in range(i + 1, len(idx_list)):
+                        if idx_list[j] in found_set or len(texts[j]) < 4:
+                            continue
+                        if texts[i] == texts[j] or digits[i] != digits[j]:
+                            continue
+                        ratio = difflib.SequenceMatcher(None, texts[i], texts[j]).ratio()
+                        if ratio >= 0.88:
+                            toks_i = set(texts[i].split())
+                            toks_j = set(texts[j].split())
+                            jaccard = len(toks_i & toks_j) / max(1, len(toks_i | toks_j))
+                            if jaccard >= 0.50 or ratio >= 0.90:
+                                found_indices.append(idx_list[j])
+                                found_set.add(idx_list[j])
+                                if "fuzzy text similarity" not in variations:
+                                    variations.append("fuzzy text similarity")
+
+        return found_indices, variations
+
+    def detect_cross_split_duplicates(
+        self,
+        train_df: pd.DataFrame,
+        test_df: pd.DataFrame,
+        exclude_cols: Optional[List[str]] = None,
+    ) -> Optional[Issue]:
+        """
+        Detect exact or normalized feature overlaps between train and test partitions
+        that leak memorized observations into evaluation metrics.
+        """
+        if train_df.empty or test_df.empty:
+            return None
+
+        excluded = set(exclude_cols or [])
+        shared_cols = [c for c in train_df.columns if c in test_df.columns and c not in excluded]
+        if not shared_cols:
+            return None
+
+        tr_norm = self._normalize_dataframe_for_near_check(train_df[shared_cols])
+        te_norm = self._normalize_dataframe_for_near_check(test_df[shared_cols])
+
+        tr_hashes = set(pd.util.hash_pandas_object(tr_norm, index=False).tolist())
+        te_hash_series = pd.util.hash_pandas_object(te_norm, index=False)
+        overlap_mask = te_hash_series.isin(tr_hashes)
+        overlap_cnt = int(overlap_mask.sum())
+        if overlap_cnt == 0:
+            return None
+
+        overlap_pct = round((overlap_cnt / max(1, len(test_df))) * 100.0, 2)
+        evidence = {
+            "kind": "cross_split_leakage",
+            "overlap_count": overlap_cnt,
+            "overlap_pct": overlap_pct,
+            "test_total_rows": len(test_df),
+            "test_row_indices": test_df.index[overlap_mask].tolist()[:100],
+            "columns_checked": shared_cols,
+        }
+        return Issue(
+            module_id=self.id,
+            column=None,
+            severity="high",
+            certainty="certain",
+            title=f"Cross-split duplicate leakage: {overlap_cnt} overlapping test rows",
+            description=explain_duplicates_issue(evidence, kind="cross_split_leakage"),
+            evidence=evidence,
+        )

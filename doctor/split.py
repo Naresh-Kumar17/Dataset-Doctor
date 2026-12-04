@@ -178,6 +178,17 @@ def split_dataset(
     )
 
 
+def check_cross_split_leakage(
+    train_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    target_col: Optional[str] = None,
+):
+    """Checks for overlapping or near-duplicate feature records between train and test splits."""
+    from doctor.issues.duplicates.detect import DuplicateDetector
+    exclude = [target_col] if target_col else None
+    return DuplicateDetector().detect_cross_split_duplicates(train_df, test_df, exclude_cols=exclude)
+
+
 if __name__ == "__main__":
     from pathlib import Path
     sample_csv = Path(__file__).resolve().parent.parent / "data" / "samples" / "accident.csv"
