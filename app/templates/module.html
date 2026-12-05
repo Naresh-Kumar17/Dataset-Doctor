@@ -938,10 +938,13 @@
                         <span style="color: #b00020; font-weight: 700;">~{{ "%.0f"|format(iss.evidence.median_ratio) }}x median jump</span>
                       {% elif iss.evidence.subtype == 'impossible_values' %}
                         <span style="color: #b00020; font-weight: 700;">Domain Boundary Violation</span>
+                      {% elif iss.evidence.subtype == 'multivariate_anomaly' %}
+                        <span style="color: #7c3aed; font-weight: 700;">Joint Feature Anomaly</span><br>
+                        <span style="color: #555;">IsolationForest + LOF consensus</span>
                       {% else %}
                         <span style="color: #0056b3;">Symmetric ({{ "%.2f"|format(iss.evidence.skew) }})</span>
                       {% endif %}
-                      {% if iss.evidence.sample_values %}
+                      {% if iss.evidence.sample_values and iss.evidence.subtype != 'multivariate_anomaly' %}
                         <div style="font-family: monospace; font-size: 11px; color: #333; margin-top: 2px;">
                           Ex: {{ iss.evidence.sample_values[:3]|join(', ') }}
                         </div>
@@ -973,6 +976,15 @@
                           CONVERT NULL
                         </button>
                       </div>
+                    {% elif iss.evidence.subtype == 'multivariate_anomaly' %}
+                      <div style="display: flex; flex-direction: column; gap: 4px;">
+                        <button class="btn" onclick="applyOutlierFix('{{ iss.column }}', 'leave')" style="background: var(--green); color: #000; padding: 3px 6px; font-size: 11px; font-weight: 800; box-shadow: 2px 2px 0px #000;">
+                          ⚡ LEAVE (HONEST)
+                        </button>
+                        <button class="btn secondary" onclick="applyOutlierFix('{{ iss.column }}', 'drop_rows')" style="padding: 3px 6px; font-size: 11px; font-weight: 700;">
+                          DROP ANOMALIES (TRAIN)
+                        </button>
+                      </div>
                     {% else %}
                       <div style="display: flex; flex-direction: column; gap: 4px;">
                         <button class="btn" onclick="applyOutlierFix('{{ iss.column }}', 'leave')" style="background: var(--green); color: #000; padding: 3px 6px; font-size: 11px; font-weight: 800; box-shadow: 2px 2px 0px #000;">
@@ -983,6 +995,9 @@
                         </button>
                         <button class="btn secondary" onclick="applyOutlierFix('{{ iss.column }}', 'log_transform')" style="padding: 3px 6px; font-size: 11px; font-weight: 700;">
                           LOG TRANSFORM
+                        </button>
+                        <button class="btn secondary" onclick="applyOutlierFix('{{ iss.column }}', 'power_transform')" style="padding: 3px 6px; font-size: 11px; font-weight: 700;">
+                          POWER TRANSFORM
                         </button>
                       </div>
                     {% endif %}
@@ -1229,6 +1244,19 @@
                         Pearson r: {{ "%.4f"|format(iss.evidence.correlation) }}
                       </div>
                     {% endif %}
+                    {% if iss.evidence.nmi is defined and iss.evidence.nmi is not none %}
+                      <div style="margin-top: 2px; font-family: monospace; font-size: 11px; color: var(--primary);">
+                        NMI: {{ "%.3f"|format(iss.evidence.nmi) }}{% if iss.evidence.cv_score is defined and iss.evidence.cv_score is not none %} | CV: {{ "%.3f"|format(iss.evidence.cv_score) }}{% endif %}
+                      </div>
+                    {% elif iss.evidence.theils_u is defined and iss.evidence.theils_u is not none %}
+                      <div style="margin-top: 2px; font-family: monospace; font-size: 11px; color: var(--primary);">
+                        Theil's U: {{ "%.3f"|format(iss.evidence.theils_u) }}{% if iss.evidence.cramers_v is defined and iss.evidence.cramers_v is not none %} | Cramer's V: {{ "%.3f"|format(iss.evidence.cramers_v) }}{% endif %}
+                      </div>
+                    {% elif iss.evidence.repeated_row_share is defined and iss.evidence.repeated_row_share is not none %}
+                      <div style="margin-top: 2px; font-family: monospace; font-size: 11px; color: #b45309;">
+                        Entities: {{ iss.evidence.entity_count }} | Repeated rows: {{ "%.0f"|format(iss.evidence.repeated_row_share * 100) }}%
+                      </div>
+                    {% endif %}
                   </td>
                   <td style="padding: 12px 10px; font-size: 13px;">
                     {% if iss.recommendation %}
@@ -1245,6 +1273,15 @@
                   </td>
                   <td style="padding: 12px 10px; text-align: right;">
                     <div style="display: flex; flex-direction: column; gap: 6px; align-items: flex-end;">
+                      {% if iss.evidence.subtype == 'time_order_risk' %}
+                        <button class="btn" style="background: var(--yellow); color: #000;" onclick="applyLeakageFix('{{ iss.column }}', 'time_split', {time_column: '{{ iss.column }}'})">
+                          ⏱️ Enforce Time-Split
+                        </button>
+                      {% elif iss.evidence.subtype == 'group_leak_risk' %}
+                        <button class="btn" style="background: var(--yellow); color: #000;" onclick="applyLeakageFix('{{ iss.column }}', 'group_split', {group_column: '{{ iss.column }}'})">
+                          👥 Enforce Group-Split
+                        </button>
+                      {% endif %}
                       <button class="btn danger sm" onclick="applyLeakageFix('{{ iss.column }}', 'drop_column')">
                         🗑️ Drop Leaking Column
                       </button>

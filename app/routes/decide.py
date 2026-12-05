@@ -294,6 +294,8 @@ def apply_decision(req: ApplyDecisionRequest, request: Request):
         except Exception:
             sentinels = []
         params["tokens_to_null"] = tokens + sentinels
+    if req.option_id in ("knn", "iterative") and target_col and "target_column" not in params:
+        params["target_column"] = target_col
 
     clean_decided_by = sanitize_text_input(req.decided_by or "user", 50)
     decision = Decision(
@@ -380,11 +382,14 @@ def apply_all_recommendations(request: Request):
 
         fit_slice = fit_df if col in fit_df.columns else current_df
         rec = advisor.advise(iss, fit_slice, target=target_col, ctx=ctx, measure=False)
+        opt_params: Dict[str, Any] = {"tokens_to_null": tokens_to_null}
+        if rec.recommended in ("knn", "iterative") and target_col:
+            opt_params["target_column"] = target_col
         dec = Decision(
             issue_id="nulls",
             column=col,
             option_id=rec.recommended,
-            params={"tokens_to_null": tokens_to_null},
+            params=opt_params,
             decided_by="recommended_accepted",
         )
         fitted = fixer.fit(fit_slice, dec)
@@ -527,12 +532,15 @@ class ApplyOutlierDecisionRequest(BaseModel):
 @router.post("/outliers/apply")
 def apply_outlier_decision(req: ApplyOutlierDecisionRequest, request: Request):
     """
-    Applies outlier remediation (set_to_null, clip_iqr, clip_percentile, log_transform, drop_rows, leave).
+    Applies outlier remediation (set_to_null, clip_iqr, clip_percentile, log_transform, power_transform, drop_rows, leave).
     """
-    df, target_col, task_type, session = _get_active_df_and_target(request, column=req.column)
+    lookup_col = None if req.column == "__multivariate__" else req.column
+    df, target_col, task_type, session = _get_active_df_and_target(request, column=lookup_col)
     from doctor.issues.outliers.fix import OutlierFixer
     fixer = OutlierFixer()
-    params = req.params or {}
+    params = dict(req.params or {})
+    if req.column == "__multivariate__" and target_col and "target_column" not in params:
+        params["target_column"] = target_col
 
     clean_decided_by = sanitize_text_input(req.decided_by or "user", 50)
     decision = Decision(
@@ -632,7 +640,7 @@ class ApplyLeakageDecisionRequest(BaseModel):
 @router.post("/leakage/apply")
 def apply_leakage_decision(req: ApplyLeakageDecisionRequest, request: Request):
     """
-    Applies data leakage remediation (drop_column, keep_with_acknowledgement, time_split).
+    Applies data leakage remediation (drop_column, keep_with_acknowledgement, time_split, group_split).
     """
     df, target_col, _, session = _get_active_df_and_target(request, column=req.column)
     from doctor.issues.leakage.fix import LeakageFixer
@@ -874,11 +882,14 @@ def post_cure_all(request: Request):
             tokens_to_null = tokens + sentinels
             col_fit_slice = fit_slice if iss.column in fit_slice.columns else current_df
             rec = advisor.advise(iss, col_fit_slice, target=target_col, ctx=ctx, measure=False)
+            null_params: Dict[str, Any] = {"tokens_to_null": tokens_to_null}
+            if rec.recommended in ("knn", "iterative") and target_col:
+                null_params["target_column"] = target_col
             dec = Decision(
                 issue_id="nulls",
                 column=iss.column,
                 option_id=rec.recommended,
-                params={"tokens_to_null": tokens_to_null},
+                params=null_params,
                 decided_by="cure_all_automated",
             )
             step = fixer.fit(col_fit_slice, dec)
@@ -886,7 +897,7 @@ def post_cure_all(request: Request):
             applied_actions.append(f"Imputed '{iss.column}' via {rec.recommended}")
             recorded_decisions.append({
                 "issue_id": "nulls", "column": iss.column, "option_id": rec.recommended,
-                "params": {"tokens_to_null": tokens_to_null}, "decided_by": "cure_all_automated", "fitted_params": step,
+                "params": null_params, "decided_by": "cure_all_automated", "fitted_params": step,
             })
     except Exception as e:
         logger.warning("cure_all nulls step failed: %s", e)
