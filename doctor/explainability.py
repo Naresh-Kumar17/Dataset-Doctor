@@ -73,6 +73,7 @@ class ModelExplainer:
         *,
         group_column: Optional[str] = None,
         time_column: Optional[str] = None,
+        remediation_decisions: Optional[list] = None,
     ) -> AttributionProfile:
         """
         Computes native and permutation feature attribution on validation fold.
@@ -97,10 +98,7 @@ class ModelExplainer:
                 config=SplitConfig(test_size=0.25, random_state=self.random_state,
                                    group_column=group_column, time_column=time_column),
             )
-            clean_train = split.train_df.drop(columns=split_column)
-            val_df = split.test_df.drop(columns=split_column)
-            if clean_train.shape[1] < 2:
-                raise ValueError("No features remain after excluding the split column.")
+            clean_train, val_df = split.train_df, split.test_df
 
         # 1. Carve validation partition strictly from train_df if val_df is not provided
         if val_df is None:
@@ -120,7 +118,15 @@ class ModelExplainer:
             sub_val = val_df.dropna(subset=[target_column]).copy()
             is_regression = bool(sub_train[target_column].nunique() > 20 and pd.api.types.is_numeric_dtype(sub_train[target_column]))
 
-        # 2. Fit leak-free preprocessor strictly on sub_train (caps extreme >120 text/ID explosions while preserving cardinality guard)
+        from doctor.pipeline import fit_evaluation_remediation
+
+        sub_train, sub_val = fit_evaluation_remediation(
+            sub_train, sub_val, target_column, remediation_decisions, split_column=split_column,
+        )
+        if sub_train.empty or sub_val.empty or sub_train.shape[1] < 2:
+            raise ValueError("Attribution requires training rows, validation rows, and at least one feature.")
+
+        # 2. Fit the preprocessor strictly on sub_train.
         prep = Preprocessor(max_categories=120, reserve_unknown=False)
         X_tr_raw = sub_train.drop(columns=[target_column])
         y_tr = sub_train[target_column].values
@@ -201,7 +207,7 @@ class ModelExplainer:
                 col_indices_map[col] = [i for i, name in enumerate(encoded_cols) if name.startswith(prefix)]
 
         for col in orig_features:
-            cardinality = int(clean_train[col].nunique())
+            cardinality = int(sub_train[col].nunique())
             drops: List[float] = []
             target_col_indices = col_indices_map.get(col, [])
 

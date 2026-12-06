@@ -764,3 +764,110 @@ def test_web_structured_baseline(mode, column, label):
         attribution = browser.get("/module/explainability")
         assert attribution.status_code == 200
         assert "PREDICTIVE IMPORTANCE" in attribution.text
+
+
+@pytest.mark.parametrize(("mode", "column"), [
+    ("random", ""), ("group", "entity"), ("time", "timestamp"),
+])
+def test_web_model_diagnostics_replay_cleaning_on_original_partitions(monkeypatch, mode, column):
+    from dataclasses import replace
+    from doctor.diagnostics import ModelErrorAnalyzer
+    from doctor.experiment import MultiModelExperiment
+    from doctor.issues.nulls.fix import NullFixer
+    from doctor.loader import load_csv
+    from doctor import pipeline
+    from doctor.simulator import ProductionStressSimulator
+    from doctor.split import SplitConfig, split_dataset
+
+    data = "entity,timestamp,feature,target\n" + "".join(
+        f"{i // 10},2026-01-{1 + i // 10:02d},{'' if i % 7 == 0 else i % 17},{i % 2}\n"
+        for i in range(120)
+    )
+    original, _ = load_csv(data.encode())
+    config = SplitConfig(
+        group_column=column if mode == "group" else None,
+        time_column=column if mode == "time" else None,
+    )
+    outer = split_dataset(original, "target", "classification", config=config)
+    inner = split_dataset(outer.train_df, "target", "classification", config=config)
+    attribution_split = split_dataset(
+        outer.train_df, "target", "classification", config=replace(config, test_size=0.25),
+    )
+    seen_fits = []
+    scored = []
+    analyzed = []
+    original_fit = NullFixer.fit
+    original_score = MultiModelExperiment._score_partition
+    original_analyze = ModelErrorAnalyzer.analyze
+    original_replay = pipeline.fit_evaluation_remediation
+    original_stress = ProductionStressSimulator.run_stress_vector
+    attribution_inputs = []
+    stress_inputs = []
+
+    def record_fit(fixer, frame, decision):
+        if decision.column == "feature":
+            assert not column or column not in frame.columns
+            seen_fits.append(frame.index.tolist())
+        return original_fit(fixer, frame, decision)
+
+    def record_score(experiment, train, test, target, task):
+        scored.append((train.index.tolist(), test.index.tolist(), test[target].tolist()))
+        return original_score(experiment, train, test, target, task)
+
+    def record_analysis(analyzer, model, test, target_column, **kwargs):
+        assert not column or column not in test.columns
+        analyzed.append((test.index.tolist(), test[target_column].tolist()))
+        return original_analyze(analyzer, model, test, target_column, **kwargs)
+
+    def record_attribution(fit, validation, target, decisions, **kwargs):
+        cleaned_fit, cleaned_validation = original_replay(fit, validation, target, decisions, **kwargs)
+        assert not column or column not in cleaned_fit.columns
+        attribution_inputs.append((cleaned_validation.index.tolist(), cleaned_validation[target].tolist()))
+        return cleaned_fit, cleaned_validation
+
+    def record_stress(simulator, stress_id, raw_train, raw_test, clean_train, clean_test, target):
+        assert not column or all(column not in frame.columns for frame in (raw_train, raw_test, clean_train, clean_test))
+        assert raw_test[target].equals(clean_test[target])
+        stress_inputs.append((raw_train.index.tolist(), raw_test.index.tolist(), clean_train.index.tolist()))
+        return original_stress(simulator, stress_id, raw_train, raw_test, clean_train, clean_test, target)
+
+    with TestClient(app) as browser:
+        assert browser.post("/upload", files={"file": ("data.csv", data, "text/csv")}).status_code == 200
+        assert browser.post("/target", data={
+            "target_column": "target", "task_type": "classification", "split_mode": mode, "split_column": column,
+        }).status_code == 200
+        assert browser.post("/decide/apply", json={
+            "column": "feature", "option_id": "drop_rows",
+        }).status_code == 200
+        monkeypatch.setattr(NullFixer, "fit", record_fit)
+        monkeypatch.setattr(MultiModelExperiment, "_score_partition", record_score)
+        monkeypatch.setattr(ModelErrorAnalyzer, "analyze", record_analysis)
+        report = browser.get("/module/multi_model")
+        errors = browser.get("/module/error_analysis")
+        monkeypatch.setattr(ProductionStressSimulator, "run_stress_vector", record_stress)
+        stress = browser.post("/api/simulate-crash", json={"stress_id": "covariate_drift"})
+        monkeypatch.setattr(pipeline, "fit_evaluation_remediation", record_attribution)
+        attribution = browser.get("/module/explainability")
+
+    assert report.status_code == 200
+    assert "MULTI-MODEL EVALUATION MATRIX" in report.text
+    expected_fits = [inner.train_indices, outer.train_indices]
+    if mode == "random":
+        expected_fits.append(outer.train_indices)  # Paired stress simulation
+    expected_fits.append(outer.train_indices)  # Error Analysis
+    expected_fits.append(outer.train_indices)  # Standalone stress simulation
+    expected_fits.append(attribution_split.train_indices)
+    assert seen_fits == expected_fits
+    assert scored == [
+        ([i for i in split.train_indices if i % 7], split.test_indices, split.test_df.target.tolist())
+        for split in (inner, outer)
+    ]
+    assert errors.status_code == 200
+    assert "TRUE POSITIVES (TP)" in errors.text
+    assert analyzed == [(outer.test_indices, outer.test_df.target.tolist())]
+    assert attribution.status_code == 200
+    assert "PREDICTIVE IMPORTANCE" in attribution.text
+    assert attribution_inputs == [(attribution_split.test_indices, attribution_split.test_df.target.tolist())]
+    assert stress.status_code == 200
+    assert stress.json()["status"] == "success"
+    assert stress_inputs == [(outer.train_indices, outer.test_indices, [i for i in outer.train_indices if i % 7])]

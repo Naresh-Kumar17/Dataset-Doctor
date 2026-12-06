@@ -6,7 +6,7 @@ Rules:
 - Exports a standalone reproduce.py script that replays the
   data cleaning sequence with learned parameters.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -565,6 +565,32 @@ class RemediationPipeline:
         with open(path, "w", encoding="utf-8") as f:
             f.write(code)
         return path
+
+
+def fit_evaluation_remediation(train, held_out, target, decisions, *, split_column=None):
+    """Fit decisions on one training partition and replay them on its holdout."""
+    if split_column is not None:
+        train = train.drop(columns=split_column)
+        held_out = held_out.drop(columns=split_column)
+    if not decisions:
+        return train, held_out
+    pipeline = RemediationPipeline()
+    for decision in decisions:
+        if split_column is not None and decision.column == split_column:
+            continue
+        if decision.column == target and not decision.issue_id.startswith("imbalance"):
+            raise ValueError("Evaluation remediation cannot transform the target.")
+        if decision.issue_id.startswith("null") and decision.option_id in {"knn", "iterative"}:
+            decision = replace(decision, params={**decision.params, "target_column": target})
+        if decision.issue_id.startswith("outlier") and decision.column == "__multivariate__":
+            params = {key: value for key, value in decision.params.items() if key not in {"drop_indices", "row_indices"}}
+            decision = replace(decision, params={**params, "target_column": target})
+        pipeline.record_decision(decision, train)
+    clean_train = pipeline.transform(train)
+    clean_holdout = pipeline.transform(held_out, is_test=True)
+    if target not in clean_holdout or not clean_holdout[target].equals(held_out[target]):
+        raise ValueError("Evaluation remediation changed held-out targets.")
+    return clean_train, clean_holdout
 
 
 # Convenience alias for experiment manifests and standalone scripts

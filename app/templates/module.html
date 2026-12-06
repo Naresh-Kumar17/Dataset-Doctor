@@ -1796,7 +1796,7 @@
     {% if split_error %}<p role="alert">{{ split_error }}</p>{% endif %}
     {% if split_mode != "random" %}<p>{{ "Grouped" if split_mode == "group" else "Chronological" }} holdout on original data.</p>{% endif %}
     <p>Model rankings use validation data drawn from the training partition. The table reports final holdout scores.</p>
-    {% if split_mode == "random" and has_cleaning_decisions %}<p>Prior cleaning used the working dataset. Treat these scores as exploratory.</p>{% endif %}
+    {% if has_cleaning_decisions %}<p>Cleaning parameters are fitted separately for model selection and final scoring. Choosing cleaning decisions after reviewing scores can bias the results.</p>{% endif %}
     <!-- Phase 15: Multi-Model Experimentation & Comparison Workbench -->
     {% if experiment_result %}
       {% if experiment_result.has_accuracy_illusion %}
@@ -2186,6 +2186,7 @@
       {% endif %}
 
   {% elif module.id == 'error_analysis' %}
+    {% if split_error %}<p role="alert">{{ split_error }}</p>{% endif %}
     {% if split_mode != "random" %}<p>{{ "Grouped" if split_mode == "group" else "Chronological" }} holdout on original data.</p>{% endif %}
     <!-- Phase 16: Model Error Analysis & Diagnostics Workbench -->
     {% if error_profile %}
@@ -2312,6 +2313,7 @@
     {% endif %}
 
   {% elif module.id == 'explainability' %}
+    {% if split_error %}<p role="alert">{{ split_error }}</p>{% endif %}
     {% if split_mode != "random" %}<p>{{ "Grouped" if split_mode == "group" else "Chronological" }} holdout on original data.</p>{% endif %}
     <!-- Phase 17: Model Explainability & Feature Attribution Workbench -->
     {% if attribution_profile %}
