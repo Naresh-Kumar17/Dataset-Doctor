@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
-from sklearn.model_selection import GroupKFold, StratifiedKFold, KFold, TimeSeriesSplit
+from sklearn.model_selection import GroupKFold, StratifiedGroupKFold, StratifiedKFold, KFold, TimeSeriesSplit
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
@@ -410,7 +410,7 @@ def _compute_regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[
     }
 
 
-def _structured_folds(train, test, group_column, time_column, count):
+def _structured_folds(train, test, group_column, time_column, count, *, labels=None, seed=42):
     if group_column:
         groups = train[group_column]
         test_groups = test[group_column]
@@ -419,7 +419,23 @@ def _structured_folds(train, test, group_column, time_column, count):
         count = min(count, groups.nunique())
         if count < 2:
             raise ValueError("Group validation requires at least two training groups.")
-        return list(GroupKFold(n_splits=count).split(train, groups=groups))
+        if labels is None:
+            return list(GroupKFold(n_splits=count).split(train, groups=groups))
+
+        groups_per_class = pd.DataFrame({"group": groups.to_numpy(), "label": labels})
+        class_count = groups_per_class["label"].nunique()
+        count = min(count, groups_per_class.groupby("label")["group"].nunique().min())
+        for n_splits in range(count, 1, -1):
+            splitters = (
+                StratifiedGroupKFold(n_splits=n_splits),
+                StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed),
+                GroupKFold(n_splits=n_splits),
+            )
+            for splitter in splitters:
+                folds = list(splitter.split(train, labels, groups=groups))
+                if all(len(np.unique(labels[validation])) == class_count for _, validation in folds):
+                    return folds
+        raise ValueError("Could not make grouped validation folds containing every class. Each class needs independent groups in both training and validation.")
 
     times = pd.to_datetime(train[time_column], errors="coerce", utc=True)
     future = pd.to_datetime(test[time_column], errors="coerce", utc=True)
@@ -481,7 +497,13 @@ def evaluate_split(
         column = group_column or time_column
         if (group_column and time_column) or column == target or column not in train_clean or column not in test_clean:
             raise ValueError("Provide one non-target validation column present in both partitions.")
-        structured = _structured_folds(train_clean, test_clean, group_column, time_column, cv_folds)
+        structured = _structured_folds(
+            train_clean, test_clean, group_column, time_column, cv_folds,
+            labels=y_train_raw if task_type == "classification" else None,
+            seed=random_seed,
+        )
+        if group_column and len(structured) < cv_folds:
+            warnings.append(f"Grouped validation used {len(structured)} folds instead of {cv_folds}.")
         X_train_raw = X_train_raw.drop(columns=column)
         X_test_raw = X_test_raw.drop(columns=column)
         if X_train_raw.shape[1] == 0:

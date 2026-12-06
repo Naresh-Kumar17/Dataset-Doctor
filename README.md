@@ -240,12 +240,22 @@ $ doctor consult data/train.csv --target churn [--provider gemini] [--out discha
 # Check for data leakage in CI/CD pipelines (fails build on critical leaks)
 $ doctor check-leaks data/train.csv --target churn --strict
 
-# Run all 20 automated diagnostic benchmark gates
+# Keep each customer in one partition
+$ doctor evaluate data/train.csv --target churn --group-column customer_id
+
+# Hold out the latest observations
+$ doctor evaluate data/train.csv --target churn --time-column observed_at
+
+# Run all automated diagnostic benchmark gates
 $ doctor bench --all
 
 # Launch the native MCP server for AI coding agents
 $ doctor mcp
 ```
+
+Grouped classification uses class-aware folds within the training partition. The evaluator reduces the
+fold count when needed and reports an error if it cannot form at least two group-disjoint validation
+folds containing every class. The requested holdout fraction applies to groups.
 
 ---
 

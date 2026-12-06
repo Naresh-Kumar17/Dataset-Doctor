@@ -296,3 +296,30 @@ def test_baseline_multiclass_scores_and_unseen_test_class():
     test.loc[35, "target"] = 3
     with pytest.raises(ValueError, match="target classes absent from training"):
         evaluate_split(train, test, "target", fast=True)
+
+
+def test_grouped_classification_reduces_fold_count_and_keeps_groups_and_classes_intact():
+    from doctor.evaluate import _structured_folds
+
+    train = pd.DataFrame({
+        "entity": np.repeat(range(6), [4, 6, 8, 5, 7, 9]),
+        "target": np.repeat([0, 0, 0, 1, 1, 1], [4, 6, 8, 5, 7, 9]),
+    })
+    test = pd.DataFrame({"entity": [6, 7]})
+    folds = _structured_folds(train, test, "entity", None, 5, labels=train.target.to_numpy())
+    assert len(folds) == 3
+    assert sorted(np.concatenate([validation for _, validation in folds])) == list(range(len(train)))
+    for fit, validation in folds:
+        assert set(train.entity.iloc[fit]).isdisjoint(train.entity.iloc[validation])
+        assert set(train.target.iloc[fit]) == set(train.target.iloc[validation]) == {0, 1}
+
+
+def test_grouped_evaluation_rejects_a_class_confined_to_one_training_group():
+    train = pd.DataFrame({
+        "entity": np.repeat(range(6), 5),
+        "target": [0] * 25 + [1] * 5,
+        "signal": range(30),
+    })
+    test = pd.DataFrame({"entity": [6, 7], "target": [0, 1], "signal": [6, 27]})
+    with pytest.raises(ValueError, match="Each class needs independent groups"):
+        evaluate_split(train, test, "target", group_column="entity", fast=True)
