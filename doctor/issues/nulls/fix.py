@@ -16,6 +16,45 @@ import pandas as pd
 from doctor.base import Decision, Fixer
 
 _ID_NAME_RE = _re.compile(r"^(?:id|uuid|guid)$|.*(?:_|-)(?:id|uuid|guid)$")
+_CASE_INSENSITIVE_NULL_TOKENS = {"", "?", "-", "n/a", "n.a.", "null", "none", "nan"}
+
+
+def _normalize_series_tokens(series: pd.Series, extra_tokens: List[Any]) -> pd.Series:
+    """Replace explicit tokens, sentinels (string and numeric forms), and standard missing strings with NaN."""
+    s = series.copy()
+    expanded_raw: List[Any] = []
+    lower_str_tokens: set = set(_CASE_INSENSITIVE_NULL_TOKENS)
+
+    for tok in extra_tokens or []:
+        if tok is None or (isinstance(tok, float) and np.isnan(tok)):
+            continue
+        expanded_raw.append(tok)
+        tok_s = str(tok).strip()
+        if tok_s:
+            expanded_raw.append(tok_s)
+            lower_str_tokens.add(tok_s.lower())
+        try:
+            f_val = float(tok)
+            if np.isfinite(f_val):
+                expanded_raw.append(f_val)
+                if f_val.is_integer():
+                    expanded_raw.append(int(f_val))
+                    expanded_raw.append(str(int(f_val)))
+        except (ValueError, TypeError):
+            pass
+
+    if expanded_raw:
+        s = s.replace(list(dict.fromkeys(expanded_raw)), np.nan)
+
+    is_object_or_str = s.dtype == object or isinstance(s.dtype, pd.StringDtype)
+    if is_object_or_str:
+        non_null = s.notna()
+        if non_null.any():
+            stripped = s.loc[non_null].astype(str).str.strip()
+            null_match = stripped.str.lower().isin(lower_str_tokens)
+            if null_match.any():
+                s.loc[stripped.index[null_match]] = np.nan
+    return s
 
 
 def _select_numeric_predictors(
@@ -130,19 +169,7 @@ class NullFixer(Fixer):
         series = train_df[col].copy()
         # Collect explicit hidden tokens / sentinels if specified in decision
         tokens_to_null = list(params.get("tokens_to_null", []))
-
-        is_object_or_str = series.dtype == object or isinstance(series.dtype, pd.StringDtype)
-        if is_object_or_str:
-            # Standard string tokens that represent missing values
-            standard_tokens = ["", "?", "-", "n/a", "N/A", "n.a.", "N.A.", "null", "NULL", "none", "NONE", "nan", "NAN"]
-            for tok in standard_tokens:
-                if tok not in tokens_to_null:
-                    tokens_to_null.append(tok)
-
-        if tokens_to_null:
-            series = series.replace(tokens_to_null, np.nan)
-        if is_object_or_str:
-            series = series.apply(lambda x: np.nan if isinstance(x, str) and not x.strip() else x)
+        series = _normalize_series_tokens(series, tokens_to_null)
 
         valid_vals = series.dropna()
         is_numeric = pd.api.types.is_numeric_dtype(series)
@@ -338,17 +365,7 @@ class NullFixer(Fixer):
 
         # Step 1: Normalize any designated tokens/sentinels and standard missing strings to NaN first
         tokens_to_null = list(fitted.get("tokens_to_null", []))
-        is_object_or_str = df_out[col].dtype == object or isinstance(df_out[col].dtype, pd.StringDtype)
-        if is_object_or_str:
-            standard_tokens = ["", "?", "-", "n/a", "N/A", "n.a.", "N.A.", "null", "NULL", "none", "NONE", "nan", "NAN"]
-            for tok in standard_tokens:
-                if tok not in tokens_to_null:
-                    tokens_to_null.append(tok)
-
-        if tokens_to_null:
-            df_out[col] = df_out[col].replace(tokens_to_null, np.nan)
-        if is_object_or_str:
-            df_out[col] = df_out[col].apply(lambda x: np.nan if isinstance(x, str) and not x.strip() else x)
+        df_out[col] = _normalize_series_tokens(df_out[col], tokens_to_null)
 
         # Step 2: Apply chosen remediation
         if option == "drop_rows":
@@ -383,7 +400,11 @@ class NullFixer(Fixer):
 
         elif option == "ffill_interpolate":
             fallback = fitted.get("fallback")
-            if fitted.get("is_numeric"):
+            if is_test:
+                df_out[col] = df_out[col].fillna(
+                    fallback if fallback is not None else (0.0 if fitted.get("is_numeric") else "MISSING")
+                )
+            elif fitted.get("is_numeric"):
                 df_out[col] = (
                     df_out[col]
                     .interpolate(method="linear", limit_direction="both")

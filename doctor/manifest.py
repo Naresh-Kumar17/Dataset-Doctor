@@ -1,6 +1,6 @@
 """
 Dataset Doctor: Experiment Manifest & Data Provenance Engine (Phase 19).
-Captures machine-readable cryptographic provenance and guarantees bit-for-bit reproducibility:
+Captures machine-readable cryptographic provenance for comparison across runs:
 - Raw dataset SHA-256 hash
 - Stratified partition indices hash
 - Sequential remediation decision log with learned parameters

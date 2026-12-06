@@ -3,7 +3,7 @@ Dataset Doctor: Remediation Pipeline & Decision Log.
 Rules:
 - Maintains a sequential audit trail of decisions made by user or recommended automation.
 - Stores fitted transformers (learned strictly from train) for reproducibility.
-- Exports a standalone, dependency-free reproduce.py script that replays the exact
+- Exports a standalone reproduce.py script that replays the
   data cleaning sequence with learned parameters.
 """
 from dataclasses import dataclass, field
@@ -81,7 +81,6 @@ class RemediationPipeline:
         """
         Records a decision and fits its transformer on train_df if provided.
         """
-        self.decisions.append(decision)
         fitted = {}
         if train_df is not None:
             curr_train = self.transform(train_df) if len(self.steps) > 0 else train_df
@@ -107,6 +106,7 @@ class RemediationPipeline:
             fitted_params=fitted,
             timestamp=decision.timestamp,
         )
+        self.decisions.append(decision)
         self.steps.append(step)
         return step
 
@@ -317,10 +317,16 @@ class RemediationPipeline:
             elif opt == "ffill_interpolate":
                 fallback = params.get("fallback")
                 lines.append(f'    if {repr(col)} in data.columns:')
-                if params.get("is_numeric"):
-                    lines.append(f'        data[{repr(col)}] = data[{repr(col)}].interpolate(method="linear", limit_direction="both").ffill().bfill().fillna({repr(fallback)})')
+                numeric = params.get("is_numeric")
+                if fallback is None:
+                    fallback = 0.0 if numeric else "MISSING"
+                lines.append('        if is_test:')
+                lines.append(f'            data[{repr(col)}] = data[{repr(col)}].fillna({fallback!r})')
+                lines.append('        else:')
+                if numeric:
+                    lines.append(f'            data[{repr(col)}] = data[{repr(col)}].interpolate(method="linear", limit_direction="both").ffill().bfill().fillna({fallback!r})')
                 else:
-                    lines.append(f'        data[{repr(col)}] = data[{repr(col)}].ffill().bfill().fillna({repr(fallback)})')
+                    lines.append(f'            data[{repr(col)}] = data[{repr(col)}].ffill().bfill().fillna({fallback!r})')
 
             elif opt == "knn":
                 feat_cols = params.get("feature_cols", [])
