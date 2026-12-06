@@ -9,10 +9,10 @@ Verifies protections against:
 - Spreadsheet / CSV Formula Injection (DDE) on CSV export (SEC-08)
 """
 from io import BytesIO
-from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 from starlette.testclient import TestClient
+from starlette.requests import Request
 
 from app.main import app
 from app.security import get_client_ip, sanitize_text_input, sanitize_filename
@@ -46,15 +46,12 @@ def test_reproduce_code_injection_comment_breakout_prevented():
 
 
 def test_get_client_ip_spoofing_protection():
-    """SEC-04: Ensure client cannot spoof IP by prepending arbitrary IP in X-Forwarded-For."""
-    mock_request = MagicMock()
-    # Client sends spoofed IP prepended to real IP
-    mock_request.headers = {"x-forwarded-for": "1.2.3.4, 203.0.113.195"}
-    mock_request.client.host = "10.0.0.1"
-
-    ip = get_client_ip(mock_request)
-    # Must use the rightmost proxy-appended IP, never the client-supplied first IP
-    assert ip == "203.0.113.195"
+    request = Request({
+        "type": "http",
+        "client": ("10.0.0.1", 12345),
+        "headers": [(b"x-forwarded-for", b"192.0.2.10, 203.0.113.195")],
+    })
+    assert get_client_ip(request) == "10.0.0.1"
 
 
 def test_open_redirect_safe_redirect_url_validation():
@@ -109,3 +106,21 @@ def test_csv_formula_injection_neutralization():
     assert "'+val" in exported_csv
     assert "'@sum" in exported_csv
     assert "normal" in exported_csv
+
+
+def test_csv_export_protects_headers_and_preserves_empty_cells():
+    import csv
+    from io import StringIO
+
+    client = TestClient(app)
+    upload = client.post("/upload", files={
+        "file": ("control.csv", b"=header,notes,number\nnormal, =1,-2\nnormal,,-3\n", "text/csv"),
+    })
+    assert upload.status_code == 200
+    response = client.get("/decide/export_csv")
+    assert response.status_code == 200
+    assert list(csv.reader(StringIO(response.text))) == [
+        ["'=header", "notes", "number"],
+        ["normal", "' =1", "-2"],
+        ["normal", "", "-3"],
+    ]

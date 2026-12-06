@@ -464,7 +464,7 @@ def test_quality_assessment_renders_ai_doctor_card(auth_client):
     assert resp.status_code == 200
     assert "AI Doctor's Second Opinion & Diagnostic Letter" in resp.text
     assert "AUTONOMOUS CLINICAL INTELLIGENCE LAYER" in resp.text
-    assert "PRODUCTION SURVIVAL FORECAST" in resp.text
+    assert "DIAGNOSTIC RISK ASSESSMENT" in resp.text
     assert "FORMAL PHYSICIAN'S DISCHARGE LETTER" in resp.text
 
 
@@ -731,3 +731,36 @@ def test_stepper_state_on_bench_and_split_eval(auth_client):
 
 
 
+
+
+@pytest.mark.parametrize(("mode", "column", "label"), [
+    ("group", "entity", "Grouped holdout"),
+    ("time", "timestamp", "Chronological holdout"),
+])
+def test_web_structured_baseline(mode, column, label):
+    with TestClient(app) as browser:
+        data = "entity,timestamp,feature,target\n" + "".join(
+            f"{i // 6},2026-01-{1 + i // 6:02d},{i % 5},{i % 2}\n" for i in range(72)
+        )
+        assert browser.post("/upload", files={"file": ("data.csv", data, "text/csv")}).status_code == 200
+        locked = browser.post("/target", data={
+            "target_column": "target", "task_type": "classification",
+            "split_mode": mode, "split_column": column,
+        })
+        assert locked.status_code == 200
+        report = browser.get("/module/split_eval")
+        assert report.status_code == 200
+        assert label + " on original data" in report.text
+
+        models = browser.get("/module/multi_model")
+        assert models.status_code == 200
+        assert label + " on original data" in models.text
+        assert "MULTI-MODEL EVALUATION MATRIX" in models.text
+
+        errors = browser.get("/module/error_analysis")
+        assert errors.status_code == 200
+        assert "TRUE POSITIVES (TP)" in errors.text
+
+        attribution = browser.get("/module/explainability")
+        assert attribution.status_code == 200
+        assert "PREDICTIVE IMPORTANCE" in attribution.text

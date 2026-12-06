@@ -22,6 +22,8 @@ class SessionData:
     task_type: Optional[str] = None  # "classification" | "regression"
     decisions: List[Dict[str, Any]] = field(default_factory=list)
     split: Optional[Any] = None
+    split_mode: str = "random"
+    split_column: Optional[str] = None
     pipeline: Optional[Any] = None
     created_at: float = field(default_factory=time.time)
     last_accessed: float = field(default_factory=time.time)

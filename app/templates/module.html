@@ -277,13 +277,14 @@
     </script>
 
   {% elif module.id == 'split_eval' %}
+    {% if split_error %}<p role="alert">{{ split_error }}</p>{% endif %}
     {% if split_info and eval_result %}
       <!-- Split Overview Strip -->
       <div class="stat-grid" style="margin-bottom: 24px;">
         <div class="stat-card" style="border-left: 6px solid var(--blue);">
           <div class="stat-label">SPLIT STRATEGY</div>
           <div class="stat-val" style="font-size: 20px;">80 / 20</div>
-          <div style="font-size: 12px; color: #555; margin-top: 4px;">{{ split_info.task_type|capitalize }} Stratified</div>
+          <div style="font-size: 12px; color: #555; margin-top: 4px;">{{ split_info.task_type|capitalize }} · {{ {"random": "Random", "group": "Grouped", "time": "Chronological"}[split_mode] }} holdout{% if split_mode != "random" %} on original data{% endif %}</div>
         </div>
 
         <div class="stat-card" style="border-left: 6px solid var(--green);">
@@ -1425,7 +1426,7 @@
             Treatment Pipeline Assembled & Ready!
           </div>
           <div style="font-size: 13px; color: #333; margin-top: 4px;">
-            Benchmark model performance gains: Compare Raw vs Treated data across multiple classifiers with leak-free CV.
+            Compare model scores and inspect the effects of cleaning decisions.
           </div>
         </div>
         <div>
@@ -1451,6 +1452,11 @@
           <div style="font-size: 11px; font-weight: 800; color: #1e3a8a; margin-top: 4px; text-transform: uppercase;">
             {{ quality_report.layman_verdict or 'CLINICAL STATUS' }}
           </div>
+          {% if quality_report.data_score is defined and quality_report.data_score is not none and quality_report.data_score < quality_report.overall_score %}
+            <div style="font-size: 11px; font-weight: 700; color: #b45309; margin-top: 6px; background: #fef3c7; padding: 3px 6px; border: 1px solid #d97706;">
+              Raw CSV Score: {{ quality_report.data_score }}/100 (model/split rules apply via reproduce.py)
+            </div>
+          {% endif %}
         </div>
 
         <div class="stat-card" style="border-left: 6px solid {% if quality_report.readiness == 'TRAINING_READY' %}var(--green){% elif quality_report.readiness == 'NEEDS_ATTENTION' %}var(--orange){% else %}var(--pink){% endif %};">
@@ -1668,7 +1674,7 @@
               </div>
             </div>
             <div style="background: #fdfdfd; border: 2px solid #000; padding: 14px 18px; border-radius: 4px; border-left: 6px solid #b00020;">
-              <div style="font-size: 11px; font-weight: 800; color: #555; text-transform: uppercase;">PRODUCTION SURVIVAL FORECAST</div>
+              <div style="font-size: 11px; font-weight: 800; color: #555; text-transform: uppercase;">DIAGNOSTIC RISK ASSESSMENT</div>
               <div id="ai-survival-forecast" style="font-size: 14px; font-weight: 700; color: #111; margin-top: 6px; line-height: 1.4;">
                 {{ ai_consultation.survival_forecast if ai_consultation else 'Calculating risk curve...' }}
               </div>
@@ -1787,6 +1793,10 @@
     {% endif %}
 
   {% elif module.id == 'multi_model' %}
+    {% if split_error %}<p role="alert">{{ split_error }}</p>{% endif %}
+    {% if split_mode != "random" %}<p>{{ "Grouped" if split_mode == "group" else "Chronological" }} holdout on original data.</p>{% endif %}
+    <p>Model rankings use validation data drawn from the training partition. The table reports final holdout scores.</p>
+    {% if split_mode == "random" and has_cleaning_decisions %}<p>Prior cleaning used the working dataset. Treat these scores as exploratory.</p>{% endif %}
     <!-- Phase 15: Multi-Model Experimentation & Comparison Workbench -->
     {% if experiment_result %}
       {% if experiment_result.has_accuracy_illusion %}
@@ -2176,6 +2186,7 @@
       {% endif %}
 
   {% elif module.id == 'error_analysis' %}
+    {% if split_mode != "random" %}<p>{{ "Grouped" if split_mode == "group" else "Chronological" }} holdout on original data.</p>{% endif %}
     <!-- Phase 16: Model Error Analysis & Diagnostics Workbench -->
     {% if error_profile %}
       <div class="stat-grid" style="margin-bottom: 24px;">
@@ -2301,6 +2312,7 @@
     {% endif %}
 
   {% elif module.id == 'explainability' %}
+    {% if split_mode != "random" %}<p>{{ "Grouped" if split_mode == "group" else "Chronological" }} holdout on original data.</p>{% endif %}
     <!-- Phase 17: Model Explainability & Feature Attribution Workbench -->
     {% if attribution_profile %}
       <!-- Non-Causal Disclosure Banner -->

@@ -165,3 +165,10 @@ def test_decide_cure_all_endpoint(auth_client):
     assert len(data["applied_actions"]) > 0
     assert data["redirect_url"] == "/module/pipeline"
 
+
+
+@pytest.mark.parametrize("option", ["time_split", "group_split"])
+def test_advisory_split_cannot_be_recorded_as_applied(auth_client, option):
+    response = auth_client.post("/decide/leakage/apply", json={"column": "group", "option_id": option})
+    assert response.status_code == 422
+    assert "evaluation partition" in response.text

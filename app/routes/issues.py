@@ -248,6 +248,21 @@ def get_module_page(module_id: str, request: Request):
     row_loss = None
 
     split_info = None
+    split_mode = session.split_mode if session else "random"
+    split_error = None
+
+    def diagnostic_holdout():
+        from doctor.split import SplitConfig, split_dataset
+
+        source = session.raw_df if session.raw_df is not None else df
+        return split_dataset(
+            source, target_col, task_type=task_type,
+            config=SplitConfig(
+                group_column=session.split_column if split_mode == "group" else None,
+                time_column=session.split_column if split_mode == "time" else None,
+            ),
+        )
+
     eval_result = None
     split_demo = None
     pipeline_data = None
@@ -423,11 +438,28 @@ def get_module_page(module_id: str, request: Request):
         target = target_col or (df.columns[-1] if not df.empty else None)
         if target and target in df.columns:
             try:
-                from doctor.split import split_dataset
+                from doctor.split import SplitConfig, split_dataset
                 from doctor.evaluate import evaluate_split
                 from doctor.compare import run_split_order_demo
 
-                split_info = split_dataset(df, target=target, task_type=task_type, random_seed=42)
+                config = SplitConfig(
+                    group_column=session.split_column if split_mode == "group" else None,
+                    time_column=session.split_column if split_mode == "time" else None,
+                )
+                evaluation_df = session.raw_df if session and session.raw_df is not None else df
+                decisions = None
+                if split_mode == "random" and session and session.decisions:
+                    from doctor.base import Decision
+
+                    decisions = [
+                        Decision(
+                            item["issue_id"], item.get("column"), item["option_id"],
+                            item.get("params") or {}, item["decided_by"],
+                        )
+                        for item in session.decisions
+                        if item.get("column") != target or item["issue_id"].startswith("imbalance")
+                    ]
+                split_info = split_dataset(evaluation_df, target=target, task_type=task_type, config=config)
                 eval_result = evaluate_split(
                     split_info.train_df,
                     split_info.test_df,
@@ -435,9 +467,17 @@ def get_module_page(module_id: str, request: Request):
                     task_type=split_info.task_type,
                     fast=True,
                     random_seed=42,
+                    group_column=config.group_column,
+                    time_column=config.time_column,
+                    remediation_decisions=decisions,
                 )
-                if split_info.task_type == "classification":
-                    split_demo = run_split_order_demo(df, target=target, random_seed=42)
+                if split_mode == "random" and split_info.task_type == "classification":
+                    split_demo = run_split_order_demo(evaluation_df, target=target, random_seed=42)
+            except ValueError:
+                split_error = "Evaluation could not use this target and partition. Check the data and split settings."
+                split_info = None
+                eval_result = None
+                split_demo = None
             except Exception:
                 split_info = None
                 eval_result = None
@@ -511,7 +551,13 @@ def get_module_page(module_id: str, request: Request):
             from doctor.quality import DataQualityAssessor
             assessor = DataQualityAssessor()
             decisions = session.decisions if (session and hasattr(session, "decisions")) else None
-            quality_report = assessor.assess(df, target_column=target_col, task_type=task_type, decisions=decisions)
+            quality_report = assessor.assess(
+                df,
+                target_column=target_col,
+                task_type=task_type,
+                decisions=decisions,
+                already_applied=bool(session and decisions),
+            )
         except Exception:
             logger.exception("Error in quality_assessment")
             quality_report = None
@@ -530,6 +576,26 @@ def get_module_page(module_id: str, request: Request):
         except Exception:
             logger.exception("Error in ai_consultation")
             ai_consultation = None
+
+    elif module_id == "multi_model" and df is not None and split_mode != "random":
+        if target_col and target_col in df.columns:
+            from doctor.experiment import MultiModelExperiment
+            from doctor.split import SplitConfig, split_dataset
+
+            group = session.split_column if split_mode == "group" else None
+            time = session.split_column if split_mode == "time" else None
+            source = session.raw_df if session.raw_df is not None else df
+            try:
+                split = split_dataset(
+                    source, target_col, task_type=task_type,
+                    config=SplitConfig(group_column=group, time_column=time),
+                )
+                experiment_result = MultiModelExperiment().run_experiment(
+                    split.train_df, split.test_df, target_col, task_type=split.task_type,
+                    group_column=group, time_column=time,
+                )
+            except ValueError:
+                split_error = "Model comparison needs enough observations in the selected partitions."
 
     elif module_id == "multi_model" and df is not None:
         if target_col and target_col in df.columns:
@@ -567,7 +633,12 @@ def get_module_page(module_id: str, request: Request):
                 from doctor.diagnostics import ModelErrorAnalyzer
                 from doctor.evaluate import Preprocessor, optimal_n_jobs
                 from sklearn.ensemble import RandomForestClassifier
-                tr, te, _, _ = _get_train_test_splits(df, target_col, task_type, session)
+                if split_mode == "random":
+                    tr, te, _, _ = _get_train_test_splits(df, target_col, task_type, session)
+                else:
+                    split = diagnostic_holdout()
+                    tr = split.train_df.drop(columns=session.split_column)
+                    te = split.test_df.drop(columns=session.split_column)
 
                 if tr is not None and te is not None and len(tr) >= 10 and len(te) >= 2 and tr[target_col].nunique() >= 2 and not (
                     tr[target_col].nunique() > 20 and pd.api.types.is_numeric_dtype(tr[target_col])
@@ -601,9 +672,16 @@ def get_module_page(module_id: str, request: Request):
             try:
                 from doctor.explainability import ModelExplainer
                 explainer = ModelExplainer(n_repeats=5, random_state=42)
-                tr, _, _, _ = _get_train_test_splits(df, target_col, task_type, session)
+                if split_mode == "random":
+                    tr, _, _, _ = _get_train_test_splits(df, target_col, task_type, session)
+                else:
+                    tr = diagnostic_holdout().train_df
                 if tr is not None and len(tr) >= 10:
-                    attribution_profile = explainer.explain(tr, target_column=target_col)
+                    attribution_profile = explainer.explain(
+                        tr, target_column=target_col,
+                        group_column=session.split_column if split_mode == "group" else None,
+                        time_column=session.split_column if split_mode == "time" else None,
+                    )
             except ValueError:
                 attribution_profile = None
             except Exception:
@@ -653,6 +731,9 @@ def get_module_page(module_id: str, request: Request):
             "summary_counts": summary_counts,
             "row_loss": row_loss,
             "split_info": split_info,
+            "split_mode": split_mode,
+            "has_cleaning_decisions": bool(session and session.decisions),
+            "split_error": split_error,
             "eval_result": eval_result,
             "split_demo": split_demo,
             "pipeline_data": pipeline_data,
@@ -692,7 +773,7 @@ async def post_ai_consultation(request: Request):
     except Exception:
         pass
 
-    provider = body.get("provider", "auto")
+    provider = body.get("provider", "offline")
     api_key = body.get("api_key")
 
     try:
@@ -701,7 +782,12 @@ async def post_ai_consultation(request: Request):
 
         assessor = DataQualityAssessor()
         decisions = getattr(session, "decisions", None)
-        quality_report = assessor.assess(df, target_column=target_col, decisions=decisions)
+        quality_report = assessor.assess(
+            df,
+            target_column=target_col,
+            decisions=decisions,
+            already_applied=bool(session and decisions),
+        )
 
         consultant = AIConsultant()
         profile_dict = session.profile if session else None
@@ -800,7 +886,13 @@ def _generate_passport_bytes(request: Request) -> tuple[bytes, str]:
 
     assessor = DataQualityAssessor()
     decisions = getattr(session, "decisions", None)
-    quality = assessor.assess(df, target_column=target_col, task_type=task_type, decisions=decisions)
+    quality = assessor.assess(
+        df,
+        target_column=target_col,
+        task_type=task_type,
+        decisions=decisions,
+        already_applied=bool(session and decisions),
+    )
 
     consultant = AIConsultant()
     profile_dict = session.profile if session else None

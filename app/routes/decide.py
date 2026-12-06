@@ -125,6 +125,104 @@ def _get_active_df_and_target(request: Request, column: Optional[str] = None) ->
     raise HTTPException(status_code=400, detail="No active dataset uploaded or session found.")
 
 
+def _extract_tokens_to_null(ev: Dict[str, Any], include_ambiguous: bool = True) -> List[Any]:
+    """Collects hidden tokens and both string and numeric forms of detected sentinels."""
+    raw_tokens = list((ev.get("hidden_token_counts") or {}).keys())
+    if not include_ambiguous:
+        raw_tokens = [t for t in raw_tokens if t != "NA"]
+    tokens: List[Any] = ["" if t == "<empty>" else t for t in raw_tokens]
+    for s_key in (ev.get("sentinel_counts") or {}).keys():
+        tokens.append(str(s_key))
+        try:
+            f_val = float(s_key)
+            tokens.append(f_val)
+            if f_val.is_integer():
+                tokens.append(int(f_val))
+        except (ValueError, TypeError):
+            pass
+    return list(dict.fromkeys(tokens))
+
+
+def _run_cure_types_step(
+    current_df: pd.DataFrame,
+    ctx: DetectionContext,
+    target_col: Optional[str],
+    task_type: Optional[str],
+    applied_actions: List[str],
+    recorded_decisions: List[Dict[str, Any]],
+) -> pd.DataFrame:
+    from doctor.issues.types.detect import TypeDetector
+    from doctor.issues.types.fix import TypeFixer
+    type_issues = TypeDetector().detect(current_df, ctx=ctx)
+    fixer = TypeFixer()
+    for iss in type_issues:
+        if not iss.column or iss.column not in current_df.columns:
+            continue
+        ev = iss.evidence or {}
+        kind = ev.get("kind")
+        opt_id = None
+        if kind == "constant":
+            opt_id = "drop_column"
+        elif kind in ("text_number", "text_number_currency", "text_number_percentage"):
+            opt_id = "convert_to_numeric"
+        elif kind == "boolean":
+            opt_id = "encode_boolean"
+
+        if opt_id:
+            fit_slice = _get_fit_partition(current_df, target_col, task_type)
+            dec = Decision(issue_id="types", column=iss.column, option_id=opt_id, params={}, decided_by="cure_all_automated")
+            fitted = fixer.fit(fit_slice if iss.column in fit_slice.columns else current_df, dec)
+            current_df = fixer.transform(current_df, fitted, is_test=False)
+            applied_actions.append(f"Standardized type '{opt_id}' on '{iss.column}'")
+            recorded_decisions.append({
+                "issue_id": "types", "column": iss.column, "option_id": opt_id,
+                "params": {}, "decided_by": "cure_all_automated", "fitted_params": fitted,
+            })
+    return current_df
+
+
+def _run_cure_nulls_step(
+    current_df: pd.DataFrame,
+    ctx: DetectionContext,
+    target_col: Optional[str],
+    task_type: Optional[str],
+    applied_actions: List[str],
+    recorded_decisions: List[Dict[str, Any]],
+) -> pd.DataFrame:
+    from doctor.issues.nulls.detect import NullDetector
+    from doctor.issues.nulls.advise import NullAdvisor
+    from doctor.issues.nulls.fix import NullFixer
+    null_issues = NullDetector().detect(current_df, ctx=ctx)
+    advisor = NullAdvisor()
+    fixer = NullFixer()
+    fit_slice = _get_fit_partition(current_df, target_col, task_type)
+    for iss in null_issues:
+        if not iss.column or iss.column not in current_df.columns:
+            continue
+        ev = iss.evidence or {}
+        tokens_to_null = _extract_tokens_to_null(ev, include_ambiguous=(iss.certainty == "certain"))
+        col_fit_slice = fit_slice if iss.column in fit_slice.columns else current_df
+        rec = advisor.advise(iss, col_fit_slice, target=target_col, ctx=ctx, measure=False)
+        null_params: Dict[str, Any] = {"tokens_to_null": tokens_to_null}
+        if rec.recommended in ("knn", "iterative") and target_col:
+            null_params["target_column"] = target_col
+        dec = Decision(
+            issue_id="nulls",
+            column=iss.column,
+            option_id=rec.recommended,
+            params=null_params,
+            decided_by="cure_all_automated",
+        )
+        step = fixer.fit(col_fit_slice, dec)
+        current_df = fixer.transform(current_df, step, is_test=False)
+        applied_actions.append(f"Imputed '{iss.column}' via {rec.recommended}")
+        recorded_decisions.append({
+            "issue_id": "nulls", "column": iss.column, "option_id": rec.recommended,
+            "params": null_params, "decided_by": "cure_all_automated", "fitted_params": step,
+        })
+    return current_df
+
+
 def _persist_session_update(session: Any, new_df: pd.DataFrame, new_decisions: List[Dict[str, Any]]) -> None:
     """Updates session DataFrame, invalidates stale splits, refreshes profile stats, and appends decisions."""
     if not session:
@@ -286,15 +384,8 @@ def apply_decision(req: ApplyDecisionRequest, request: Request):
     detected_issues = detector.detect(df, ctx=ctx)
     col_issue = next((iss for iss in detected_issues if iss.column == col), None)
     if col_issue and "tokens_to_null" not in params:
-        ev = col_issue.evidence or {}
-        tokens = list(ev.get("hidden_token_counts", {}).keys())
-        tokens = ["" if t == "<empty>" else t for t in tokens]
-        try:
-            sentinels = [float(s) for s in ev.get("sentinel_counts", {}).keys()]
-        except Exception:
-            sentinels = []
-        params["tokens_to_null"] = tokens + sentinels
-    if req.option_id in ("knn", "iterative") and target_col and "target_column" not in params:
+        params["tokens_to_null"] = _extract_tokens_to_null(col_issue.evidence or {}, include_ambiguous=True)
+    if req.option_id in ("knn", "iterative") and target_col:
         params["target_column"] = target_col
 
     clean_decided_by = sanitize_text_input(req.decided_by or "user", 50)
@@ -372,13 +463,7 @@ def apply_all_recommendations(request: Request):
             continue
 
         ev = iss.evidence or {}
-        tokens = list(ev.get("hidden_token_counts", {}).keys())
-        tokens = ["" if t == "<empty>" else t for t in tokens]
-        try:
-            sentinels = [float(s) for s in ev.get("sentinel_counts", {}).keys()]
-        except Exception:
-            sentinels = []
-        tokens_to_null = tokens + sentinels
+        tokens_to_null = _extract_tokens_to_null(ev, include_ambiguous=True)
 
         fit_slice = fit_df if col in fit_df.columns else current_df
         rec = advisor.advise(iss, fit_slice, target=target_col, ctx=ctx, measure=False)
@@ -501,8 +586,11 @@ def apply_type_decision(req: ApplyTypeDecisionRequest, request: Request):
         params=params,
         decided_by=clean_decided_by,
     )
+    nulls_before = int(df[req.column].isna().sum()) if req.column in df.columns else 0
     fitted = fixer.fit(df, decision)
     df_transformed = fixer.transform(df, fitted, is_test=False)
+    nulls_after = int(df_transformed[req.column].isna().sum()) if req.column in df_transformed.columns else 0
+    new_nulls = max(0, nulls_after - nulls_before)
 
     _persist_session_update(session, df_transformed, [{
         "issue_id": "types",
@@ -513,12 +601,17 @@ def apply_type_decision(req: ApplyTypeDecisionRequest, request: Request):
         "fitted_params": fitted,
     }])
 
+    msg = f"Successfully applied '{req.option_id}' to column '{req.column}'."
+    if new_nulls > 0:
+        msg += f" Note: {new_nulls} new null value(s) remain — run Nulls Imputation before exporting CSV."
+
     return {
         "status": "success",
         "column": req.column,
         "applied_option": req.option_id,
         "new_dtype": str(df_transformed[req.column].dtype) if req.column in df_transformed.columns else "dropped",
-        "message": f"Successfully applied '{req.option_id}' to column '{req.column}'.",
+        "new_nulls_introduced": new_nulls,
+        "message": msg,
     }
 
 
@@ -551,8 +644,11 @@ def apply_outlier_decision(req: ApplyOutlierDecisionRequest, request: Request):
         decided_by=clean_decided_by,
     )
     fit_df = _get_fit_partition(df, target_col, task_type)
+    nulls_before = int(df[req.column].isna().sum()) if req.column in df.columns else 0
     fitted = fixer.fit(fit_df, decision)
     df_transformed = fixer.transform(df, decision, fitted, is_test=False)
+    nulls_after = int(df_transformed[req.column].isna().sum()) if req.column in df_transformed.columns else 0
+    new_nulls = max(0, nulls_after - nulls_before)
 
     rows_before = len(df)
     rows_after = len(df_transformed)
@@ -567,13 +663,18 @@ def apply_outlier_decision(req: ApplyOutlierDecisionRequest, request: Request):
         "fitted_params": fitted,
     }])
 
+    msg = f"Successfully applied '{req.option_id}' to column '{req.column}'."
+    if new_nulls > 0:
+        msg += f" Note: {new_nulls} invalid value(s) converted to null — run Nulls Imputation before exporting CSV."
+
     return {
         "status": "success",
         "column": req.column,
         "applied_option": req.option_id,
         "rows_dropped": rows_dropped,
+        "new_nulls_introduced": new_nulls,
         "fitted_params": fitted,
-        "message": f"Successfully applied '{req.option_id}' to column '{req.column}'.",
+        "message": msg,
     }
 
 
@@ -642,7 +743,13 @@ def apply_leakage_decision(req: ApplyLeakageDecisionRequest, request: Request):
     """
     Applies data leakage remediation (drop_column, keep_with_acknowledgement, time_split, group_split).
     """
+    if req.option_id in {"time_split", "group_split"}:
+        raise HTTPException(422, "This action requires a new evaluation partition. The current split remains active.")
+    if req.option_id not in {"drop_column", "keep_with_acknowledgement"}:
+        raise HTTPException(422, "Unsupported leakage decision.")
     df, target_col, _, session = _get_active_df_and_target(request, column=req.column)
+    if req.option_id == "drop_column" and req.column == target_col and req.decided_by != "user":
+        raise HTTPException(422, "The selected target column is protected.")
     from doctor.issues.leakage.fix import LeakageFixer
     fixer = LeakageFixer()
     params = req.params or {}
@@ -711,16 +818,22 @@ def export_reproduce_pipeline(request: Request):
 def export_cleaned_csv(request: Request):
     """
     Exports the current in-memory cleaned/transformed dataset as a downloadable CSV.
-    Neutralizes spreadsheet formula injection (=, +, -, @) on export.
+    Preserves true missing cells as empty fields and neutralizes spreadsheet formula injection (=, +, -, @).
     """
     df, _, _, _ = _get_active_df_and_target(request)
     export_df = df.copy()
-    for c in export_df.columns:
-        s = export_df[c]
-        if s.dtype == object or pd.api.types.is_string_dtype(s.dtype):
-            export_df[c] = s.astype(str).apply(
-                lambda v: f"'{v}" if v and str(v).startswith(("=", "+", "-", "@")) else v
-            )
+
+    def spreadsheet_safe(value):
+        if isinstance(value, str) and (
+            value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(("=", "+", "-", "@"))
+        ):
+            return "'" + value
+        return value
+
+    for position, (_, values) in enumerate(export_df.items()):
+        if pd.api.types.is_string_dtype(values.dtype) or isinstance(values.dtype, pd.CategoricalDtype):
+            export_df.isetitem(position, values.map(spreadsheet_safe))
+    export_df.columns = [spreadsheet_safe(column) for column in export_df.columns]
     csv_str = export_df.to_csv(index=False)
     return Response(
         content=csv_str,
@@ -756,7 +869,7 @@ def post_cure_all(request: Request):
         leak_issues = LeakageDetector().detect(fit_source if target_col in fit_source.columns else current_df, ctx=ctx)
         fixer = LeakageFixer()
         for iss in leak_issues:
-            if iss.column and iss.column in current_df.columns and iss.severity in ("high", "critical"):
+            if iss.certainty == "certain" and iss.column in current_df.columns and iss.severity in ("high", "critical"):
                 dec = Decision(issue_id="leakage", column=iss.column, option_id="drop_column", params={}, decided_by="cure_all_automated")
                 fitted = fixer.fit(current_df, dec)
                 current_df = fixer.transform(current_df, dec, fitted, is_test=False)
@@ -806,33 +919,7 @@ def post_cure_all(request: Request):
 
     # 3. TYPES
     try:
-        from doctor.issues.types.detect import TypeDetector
-        from doctor.issues.types.fix import TypeFixer
-        type_issues = TypeDetector().detect(current_df, ctx=ctx)
-        fixer = TypeFixer()
-        for iss in type_issues:
-            if not iss.column or iss.column not in current_df.columns:
-                continue
-            ev = iss.evidence or {}
-            kind = ev.get("kind")
-            opt_id = None
-            if kind == "constant":
-                opt_id = "drop_column"
-            elif kind in ("text_number", "text_number_currency", "text_number_percentage"):
-                opt_id = "convert_to_numeric"
-            elif kind == "boolean":
-                opt_id = "encode_boolean"
-
-            if opt_id:
-                fit_slice = _get_fit_partition(current_df, target_col, task_type)
-                dec = Decision(issue_id="types", column=iss.column, option_id=opt_id, params={}, decided_by="cure_all_automated")
-                fitted = fixer.fit(fit_slice if iss.column in fit_slice.columns else current_df, dec)
-                current_df = fixer.transform(current_df, fitted, is_test=False)
-                applied_actions.append(f"Standardized type '{opt_id}' on '{iss.column}'")
-                recorded_decisions.append({
-                    "issue_id": "types", "column": iss.column, "option_id": opt_id,
-                    "params": {}, "decided_by": "cure_all_automated", "fitted_params": fitted,
-                })
+        current_df = _run_cure_types_step(current_df, ctx, target_col, task_type, applied_actions, recorded_decisions)
     except Exception as e:
         logger.warning("cure_all types step failed: %s", e)
 
@@ -848,7 +935,16 @@ def post_cure_all(request: Request):
                 continue
             ev = iss.evidence or {}
             subtype = ev.get("subtype")
-            if subtype in ("impossible_values", "extreme_tail") or iss.severity == "high":
+            if subtype == "impossible_values":
+                dec = Decision(issue_id="outliers", column=iss.column, option_id="set_to_null", params={}, decided_by="cure_all_automated")
+                fitted = fixer.fit(fit_slice if iss.column in fit_slice.columns else current_df, dec)
+                current_df = fixer.transform(current_df, dec, fitted, is_test=False)
+                applied_actions.append(f"Converted impossible outliers in '{iss.column}' to null for imputation")
+                recorded_decisions.append({
+                    "issue_id": "outliers", "column": iss.column, "option_id": "set_to_null",
+                    "params": dict(fitted), "decided_by": "cure_all_automated", "fitted_params": fitted,
+                })
+            elif subtype == "extreme_tail" or iss.severity == "high":
                 dec = Decision(issue_id="outliers", column=iss.column, option_id="clip_percentile", params={}, decided_by="cure_all_automated")
                 fitted = fixer.fit(fit_slice if iss.column in fit_slice.columns else current_df, dec)
                 current_df = fixer.transform(current_df, dec, fitted, is_test=False)
@@ -860,45 +956,12 @@ def post_cure_all(request: Request):
     except Exception as e:
         logger.warning("cure_all outliers step failed: %s", e)
 
-    # 5. NULLS
+    # 5. NULLS & POST-IMPUTATION RECONCILIATION
     try:
-        from doctor.issues.nulls.detect import NullDetector
-        from doctor.issues.nulls.advise import NullAdvisor
-        from doctor.issues.nulls.fix import NullFixer
-        null_issues = NullDetector().detect(current_df, ctx=ctx)
-        advisor = NullAdvisor()
-        fixer = NullFixer()
-        fit_slice = _get_fit_partition(current_df, target_col, task_type)
-        for iss in null_issues:
-            if not iss.column or iss.column not in current_df.columns:
-                continue
-            ev = iss.evidence or {}
-            tokens = [t for t in (ev.get("hidden_token_counts") or {}).keys() if t != "NA" or iss.certainty == "certain"]
-            tokens = ["" if t == "<empty>" else t for t in tokens]
-            try:
-                sentinels = [float(s) for s in ev.get("sentinel_counts", {}).keys()]
-            except Exception:
-                sentinels = []
-            tokens_to_null = tokens + sentinels
-            col_fit_slice = fit_slice if iss.column in fit_slice.columns else current_df
-            rec = advisor.advise(iss, col_fit_slice, target=target_col, ctx=ctx, measure=False)
-            null_params: Dict[str, Any] = {"tokens_to_null": tokens_to_null}
-            if rec.recommended in ("knn", "iterative") and target_col:
-                null_params["target_column"] = target_col
-            dec = Decision(
-                issue_id="nulls",
-                column=iss.column,
-                option_id=rec.recommended,
-                params=null_params,
-                decided_by="cure_all_automated",
-            )
-            step = fixer.fit(col_fit_slice, dec)
-            current_df = fixer.transform(current_df, step, is_test=False)
-            applied_actions.append(f"Imputed '{iss.column}' via {rec.recommended}")
-            recorded_decisions.append({
-                "issue_id": "nulls", "column": iss.column, "option_id": rec.recommended,
-                "params": null_params, "decided_by": "cure_all_automated", "fitted_params": step,
-            })
+        current_df = _run_cure_nulls_step(current_df, ctx, target_col, task_type, applied_actions, recorded_decisions)
+        # Re-check types once (e.g., currency text numbers or constant columns unmasked after empty-string removal)
+        current_df = _run_cure_types_step(current_df, ctx, target_col, task_type, applied_actions, recorded_decisions)
+        current_df = _run_cure_nulls_step(current_df, ctx, target_col, task_type, applied_actions, recorded_decisions)
     except Exception as e:
         logger.warning("cure_all nulls step failed: %s", e)
 
