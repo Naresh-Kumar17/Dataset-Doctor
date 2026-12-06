@@ -251,10 +251,22 @@ def get_module_page(module_id: str, request: Request):
     split_mode = session.split_mode if session else "random"
     split_error = None
 
+    def evaluation_decisions(target):
+        from doctor.base import Decision
+
+        return [
+            Decision(
+                item["issue_id"], item.get("column"), item["option_id"],
+                item.get("params") or {}, item["decided_by"],
+            )
+            for item in (session.decisions if session else ())
+            if item.get("column") != target or item["issue_id"].startswith("imbalance")
+        ]
+
     def diagnostic_holdout():
         from doctor.split import SplitConfig, split_dataset
 
-        source = session.raw_df if session.raw_df is not None else df
+        source = session.raw_df if session and session.raw_df is not None else df
         return split_dataset(
             source, target_col, task_type=task_type,
             config=SplitConfig(
@@ -447,18 +459,6 @@ def get_module_page(module_id: str, request: Request):
                     time_column=session.split_column if split_mode == "time" else None,
                 )
                 evaluation_df = session.raw_df if session and session.raw_df is not None else df
-                decisions = None
-                if split_mode == "random" and session and session.decisions:
-                    from doctor.base import Decision
-
-                    decisions = [
-                        Decision(
-                            item["issue_id"], item.get("column"), item["option_id"],
-                            item.get("params") or {}, item["decided_by"],
-                        )
-                        for item in session.decisions
-                        if item.get("column") != target or item["issue_id"].startswith("imbalance")
-                    ]
                 split_info = split_dataset(evaluation_df, target=target, task_type=task_type, config=config)
                 eval_result = evaluate_split(
                     split_info.train_df,
@@ -469,7 +469,7 @@ def get_module_page(module_id: str, request: Request):
                     random_seed=42,
                     group_column=config.group_column,
                     time_column=config.time_column,
-                    remediation_decisions=decisions,
+                    remediation_decisions=evaluation_decisions(target),
                 )
                 if split_mode == "random" and split_info.task_type == "classification":
                     split_demo = run_split_order_demo(evaluation_df, target=target, random_seed=42)
@@ -577,48 +577,40 @@ def get_module_page(module_id: str, request: Request):
             logger.exception("Error in ai_consultation")
             ai_consultation = None
 
-    elif module_id == "multi_model" and df is not None and split_mode != "random":
+    elif module_id == "multi_model" and df is not None:
         if target_col and target_col in df.columns:
             from doctor.experiment import MultiModelExperiment
-            from doctor.split import SplitConfig, split_dataset
 
             group = session.split_column if split_mode == "group" else None
             time = session.split_column if split_mode == "time" else None
-            source = session.raw_df if session.raw_df is not None else df
             try:
-                split = split_dataset(
-                    source, target_col, task_type=task_type,
-                    config=SplitConfig(group_column=group, time_column=time),
-                )
+                split = diagnostic_holdout()
+                decisions = evaluation_decisions(target_col)
                 experiment_result = MultiModelExperiment().run_experiment(
                     split.train_df, split.test_df, target_col, task_type=split.task_type,
                     group_column=group, time_column=time,
+                    remediation_decisions=decisions,
                 )
             except ValueError:
-                split_error = "Model comparison needs enough observations in the selected partitions."
+                split_error = "Model comparison could not score the selected partitions and cleaning decisions."
+            except Exception:
+                logger.exception("Error in multi_model experiment")
+                split_error = "Model comparison could not be completed."
 
-    elif module_id == "multi_model" and df is not None:
-        if target_col and target_col in df.columns:
-            tr, te, raw_tr, raw_te = _get_train_test_splits(df, target_col, task_type, session)
-            if tr is not None and te is not None:
+            if experiment_result and split_mode == "random":
                 try:
-                    from doctor.experiment import MultiModelExperiment
-                    experimenter = MultiModelExperiment(random_seed=42)
-                    experiment_result = experimenter.run_experiment(tr, te, target_column=target_col, task_type=task_type)
-                except ValueError:
-                    experiment_result = None
-                except Exception:
-                    logger.exception("Error in multi_model experiment")
-                    experiment_result = None
-
-                try:
+                    from doctor.pipeline import fit_evaluation_remediation
                     from doctor.simulator import ProductionStressSimulator
+
+                    clean_train, clean_test = fit_evaluation_remediation(
+                        split.train_df, split.test_df, target_col, decisions,
+                    )
                     sim = ProductionStressSimulator(random_seed=42)
                     autopsy_report = sim.run_autopsy_battery(
-                        raw_train=raw_tr,
-                        raw_test=raw_te,
-                        clean_train=tr,
-                        clean_test=te,
+                        raw_train=split.train_df,
+                        raw_test=split.test_df,
+                        clean_train=clean_train,
+                        clean_test=clean_test,
                         target_column=target_col,
                     )
                 except ValueError:

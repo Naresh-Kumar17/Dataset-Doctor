@@ -182,7 +182,9 @@ class MultiModelExperiment:
         *,
         group_column: Optional[str] = None,
         time_column: Optional[str] = None,
+        remediation_decisions: Optional[list] = None,
     ) -> ExperimentComparison:
+        from doctor.pipeline import fit_evaluation_remediation
         from doctor.split import SplitConfig, split_dataset
 
         split_column = group_column or time_column
@@ -200,6 +202,12 @@ class MultiModelExperiment:
                 overlaps = not set(train_values).isdisjoint(test_values)
             if train_values.isna().any() or test_values.isna().any() or overlaps:
                 raise ValueError("Final holdout violates the selected group or time boundary.")
+
+        def score(fit, held_out):
+            fit, held_out = fit_evaluation_remediation(
+                fit, held_out, target_column, remediation_decisions, split_column=split_column,
+            )
+            return self._score_partition(fit, held_out, target_column, resolved)
 
         # Select the model family before scoring the final evaluation partition.
         labels = train_df[target_column].dropna() if target_column in train_df else pd.Series(dtype=float)
@@ -220,9 +228,7 @@ class MultiModelExperiment:
             config = SplitConfig(random_state=self.random_seed, group_column=group_column, time_column=time_column)
             try:
                 inner = split_dataset(train_df, target_column, resolved, config=config)
-                fit = inner.train_df.drop(columns=split_column) if split_column else inner.train_df
-                validation = inner.test_df.drop(columns=split_column) if split_column else inner.test_df
-                selection = self._score_partition(fit, validation, target_column, resolved)
+                selection = score(inner.train_df, inner.test_df)
             except ValueError:
                 if not split_column:
                     raise
@@ -240,10 +246,7 @@ class MultiModelExperiment:
                     max(selection.results, key=lambda r: 0.6 * r.test_f1 + 0.4 * (r.test_pr_auc or 0.0)).model_name,
                 )
 
-        if split_column:
-            train_df = train_df.drop(columns=split_column)
-            test_df = test_df.drop(columns=split_column)
-        final = self._score_partition(train_df, test_df, target_column, resolved)
+        final = score(train_df, test_df)
         final.best_model_f1, final.best_model_pr_auc, final.best_overall_model = winners
         return final
 

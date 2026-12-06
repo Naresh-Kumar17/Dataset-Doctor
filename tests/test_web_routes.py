@@ -764,3 +764,62 @@ def test_web_structured_baseline(mode, column, label):
         attribution = browser.get("/module/explainability")
         assert attribution.status_code == 200
         assert "PREDICTIVE IMPORTANCE" in attribution.text
+
+
+@pytest.mark.parametrize(("mode", "column"), [
+    ("random", ""), ("group", "entity"), ("time", "timestamp"),
+])
+def test_web_multi_model_replays_cleaning_on_original_partitions(monkeypatch, mode, column):
+    from doctor.experiment import MultiModelExperiment
+    from doctor.issues.nulls.fix import NullFixer
+    from doctor.loader import load_csv
+    from doctor.split import SplitConfig, split_dataset
+
+    data = "entity,timestamp,feature,target\n" + "".join(
+        f"{i // 10},2026-01-{1 + i // 10:02d},{'' if i % 7 == 0 else i % 17},{i % 2}\n"
+        for i in range(120)
+    )
+    original, _ = load_csv(data.encode())
+    config = SplitConfig(
+        group_column=column if mode == "group" else None,
+        time_column=column if mode == "time" else None,
+    )
+    outer = split_dataset(original, "target", "classification", config=config)
+    inner = split_dataset(outer.train_df, "target", "classification", config=config)
+    seen_fits = []
+    scored = []
+    original_fit = NullFixer.fit
+    original_score = MultiModelExperiment._score_partition
+
+    def record_fit(fixer, frame, decision):
+        if decision.column == "feature":
+            assert not column or column not in frame.columns
+            seen_fits.append(frame.index.tolist())
+        return original_fit(fixer, frame, decision)
+
+    def record_score(experiment, train, test, target, task):
+        scored.append((train.index.tolist(), test.index.tolist(), test[target].tolist()))
+        return original_score(experiment, train, test, target, task)
+
+    with TestClient(app) as browser:
+        assert browser.post("/upload", files={"file": ("data.csv", data, "text/csv")}).status_code == 200
+        assert browser.post("/target", data={
+            "target_column": "target", "task_type": "classification", "split_mode": mode, "split_column": column,
+        }).status_code == 200
+        assert browser.post("/decide/apply", json={
+            "column": "feature", "option_id": "drop_rows",
+        }).status_code == 200
+        monkeypatch.setattr(NullFixer, "fit", record_fit)
+        monkeypatch.setattr(MultiModelExperiment, "_score_partition", record_score)
+        report = browser.get("/module/multi_model")
+
+    assert report.status_code == 200
+    assert "MULTI-MODEL EVALUATION MATRIX" in report.text
+    expected_fits = [inner.train_indices, outer.train_indices]
+    if mode == "random":
+        expected_fits.append(outer.train_indices)  # Paired stress simulation
+    assert seen_fits == expected_fits
+    assert scored == [
+        ([i for i in split.train_indices if i % 7], split.test_indices, split.test_df.target.tolist())
+        for split in (inner, outer)
+    ]

@@ -514,31 +514,15 @@ def evaluate_split(
             raise ValueError("Each structured regression validation fold needs at least two rows.")
 
     def prepare_pair(fit, held_out):
-        if remediation_decisions:
-            from doctor.pipeline import RemediationPipeline
+        from doctor.pipeline import fit_evaluation_remediation
 
-            pipeline = RemediationPipeline()
-            from dataclasses import replace
-
-            for decision in remediation_decisions:
-                imbalance = decision.issue_id.startswith("imbalance")
-                if decision.column == target and not imbalance:
-                    raise ValueError("Evaluation remediation cannot transform the target.")
-                if decision.issue_id.startswith("null") and decision.option_id in {"knn", "iterative"}:
-                    decision = replace(decision, params={**decision.params, "target_column": target})
-                if decision.issue_id.startswith("outlier") and decision.column == "__multivariate__":
-                    params = {key: value for key, value in decision.params.items() if key not in {"drop_indices", "row_indices"}}
-                    decision = replace(decision, params={**params, "target_column": target})
-                pipeline.record_decision(decision, fit)
-            fit = pipeline.transform(fit)
-            held_out_clean = pipeline.transform(held_out, is_test=True)
-            if not held_out_clean[target].equals(held_out[target]):
-                raise ValueError("Evaluation remediation changed held-out targets.")
-            held_out = held_out_clean
+        fit, held_out = fit_evaluation_remediation(
+            fit, held_out, target, remediation_decisions, split_column=group_column or time_column,
+        )
         return (
-            fit.drop(columns=[target, group_column or time_column], errors="ignore"),
+            fit.drop(columns=target),
             fit[target].values,
-            held_out.drop(columns=[target, group_column or time_column], errors="ignore"),
+            held_out.drop(columns=target),
             held_out[target].values,
         )
 
