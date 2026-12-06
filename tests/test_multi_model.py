@@ -43,3 +43,24 @@ def test_multi_model_experiment_run():
     # Test set strictly unchanged
     assert len(test_df) == orig_test_len
     assert test_df["target"].value_counts().to_dict() == orig_test_dist
+
+
+def test_model_selection_ignores_final_test_outcomes():
+    rng = np.random.default_rng(42)
+    x = rng.normal(size=120)
+    df = pd.DataFrame({"x": x, "target": (x > 0).astype(int)})
+    train, test = df.iloc[:90], df.iloc[90:]
+    experiment = MultiModelExperiment()
+    original = experiment.run_experiment(train, test, "target")
+    flipped = experiment.run_experiment(train, test.assign(target=1 - test.target), "target")
+    assert original.best_overall_model == flipped.best_overall_model
+    assert original.results[0].test_accuracy != flipped.results[0].test_accuracy
+
+
+def test_multi_model_rejects_unseen_test_labels():
+    import pytest
+
+    train = pd.DataFrame({"feature": range(12), "target": [0, 1] * 6})
+    test = pd.DataFrame({"feature": [13, 14, 15], "target": [0, 1, 2]})
+    with pytest.raises(ValueError, match="target classes absent from training"):
+        MultiModelExperiment().run_experiment(train, test, "target")

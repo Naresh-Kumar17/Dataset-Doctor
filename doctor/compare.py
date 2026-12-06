@@ -69,6 +69,7 @@ def compare_evaluations(before: EvalResult, after: EvalResult) -> ComparisonSumm
     comparisons: List[MetricComparison] = []
     
     primary_metric = before.primary_metric
+    primary_delta = 0.0
     primary_sig = False
     primary_label = "within noise"
 
@@ -80,6 +81,7 @@ def compare_evaluations(before: EvalResult, after: EvalResult) -> ComparisonSumm
 
         sig, label = is_significant(m, before, after, prefer_test=True)
         if m == primary_metric:
+            primary_delta = delta
             primary_sig = sig
             primary_label = label
 
@@ -97,13 +99,13 @@ def compare_evaluations(before: EvalResult, after: EvalResult) -> ComparisonSumm
 
     # Determine overall verdict based on primary metric
     if not primary_sig:
-        verdict = f"Change in {primary_metric} ({delta:+.4f}) is within CV noise (±{before.train_cv_std.get(primary_metric, 0.0):.4f})."
+        verdict = f"Change in {primary_metric} ({primary_delta:+.4f}) is within CV noise (±{before.train_cv_std.get(primary_metric, 0.0):.4f})."
     elif primary_label == "improved":
-        verdict = f"Statistically significant improvement in {primary_metric} ({delta:+.4f})."
+        verdict = f"Improvement above the baseline CV variability threshold in {primary_metric} ({primary_delta:+.4f})."
     else:
-        verdict = f"Performance degraded in {primary_metric} ({delta:+.4f})."
+        verdict = f"Performance degraded in {primary_metric} ({primary_delta:+.4f})."
 
-    all_warnings = list(set(before.warnings + after.warnings))
+    all_warnings = list(dict.fromkeys(before.warnings + after.warnings))
 
     return ComparisonSummary(
         task_type=before.task_type,

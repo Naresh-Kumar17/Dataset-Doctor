@@ -117,21 +117,28 @@ class DatasetDoctor:
         test_size: float = 0.2,
         random_state: int = 42,
         stratify: bool = True,
+        *,
+        group_column: Optional[str] = None,
+        time_column: Optional[str] = None,
     ) -> Tuple[pd.DataFrame, pd.DataFrame]:
         """
         Executes a deterministic train/test split.
         Locks the test partition cryptographically and preserves it strictly.
         """
-        self.split_config = SplitConfig(
+        config = SplitConfig(
             test_size=test_size,
             random_state=random_state,
             stratify=stratify if self.task_type == "classification" else False,
+            group_column=group_column,
+            time_column=time_column,
         )
         split_res = split_dataset(
             self.df,
             target=self.target,
-            config=self.split_config,
+            task_type=self.task_type,
+            config=config,
         )
+        self.split_config = config
         self.train_df = split_res.train_df
         self.test_df = split_res.test_df
         return self.train_df, self.test_df
@@ -148,18 +155,17 @@ class DatasetDoctor:
         assert self.train_df is not None and self.test_df is not None
         assert self.target is not None, "Evaluation requires target column to be set."
 
-        eval_train = self.train_df
-        eval_test = self.test_df
-        if self.pipeline and self.pipeline.steps:
-            eval_train = self.pipeline.transform(self.train_df, is_test=False)
-            eval_test = self.pipeline.transform(self.test_df, is_test=True)
-
+        config = self.split_config or SplitConfig()
         self.last_eval_result = evaluate_model(
-            eval_train,
-            eval_test,
+            self.train_df,
+            self.test_df,
             target=self.target,
             task_type=self.task_type or "classification",
             fast=fast_mode,
+            random_seed=config.random_state,
+            group_column=config.group_column,
+            time_column=config.time_column,
+            remediation_decisions=self.pipeline.decisions if self.pipeline else None,
         )
         return self.last_eval_result
 
@@ -174,12 +180,18 @@ class DatasetDoctor:
         assert self.train_df is not None
         assert self.target is not None, "Explainability requires target column to be set."
 
+        config = self.split_config or SplitConfig()
         explain_train = self.train_df
         if self.pipeline and self.pipeline.steps:
+            if config.group_column or config.time_column:
+                raise ValueError("Structured attribution requires fold-specific remediation.")
             explain_train = self.pipeline.transform(self.train_df, is_test=False)
 
         explainer = ModelExplainer(n_repeats=n_repeats, random_state=random_state)
-        return explainer.explain(explain_train, target_column=self.target)
+        return explainer.explain(
+            explain_train, target_column=self.target,
+            group_column=config.group_column, time_column=config.time_column,
+        )
 
     def auto_remediate(self) -> RemediationPipeline:
         """
@@ -267,7 +279,7 @@ class DatasetDoctor:
         leak_adv = LeakageAdvisor()
         for iss in leak_issues:
             rec = leak_adv.advise(iss, curr_df, target=self.target, ctx=ctx)
-            if rec.recommended == "drop_column":
+            if rec.recommended == "drop_column" and iss.certainty == "certain":
                 pipe.record_decision(Decision(issue_id="leakage", column=iss.column, option_id=rec.recommended, params={}, decided_by="recommended_accepted"), fit_source)
 
         self.pipeline = pipe
@@ -275,7 +287,7 @@ class DatasetDoctor:
 
     def ai_consult(
         self,
-        provider: str = "auto",
+        provider: str = "offline",
         api_key: Optional[str] = None,
     ) -> Any:
         """

@@ -267,23 +267,15 @@ class ProductionStressSimulator:
         resilience_adv_pct = float((cln_stress_acc - raw_stress_acc) * 100)
         if cln_drop_pct < 10.0 and cln_stress_acc >= 0.75:
             verdict = "RESILIENT"
-            autopsy = (
-                f"Treated pipeline exhibits superior stability under {name.lower()}. "
-                f"Performance dropped only {cln_drop_pct:.1f}% (vs {raw_drop_pct:.1f}% on raw uncleaned data), "
-                f"delivering a +{resilience_adv_pct:.1f}% accuracy advantage."
-            )
         elif cln_drop_pct < 25.0:
             verdict = "MODERATE_DEGRADATION"
-            autopsy = (
-                f"Treated pipeline absorbed {name.lower()} with bounded degradation (-{cln_drop_pct:.1f}%). "
-                f"Raw model degraded by -{raw_drop_pct:.1f}%. Outlier clipping and fold imputation prevented total failure."
-            )
         else:
             verdict = "CRITICAL_COLLAPSE"
-            autopsy = (
-                f"Severe shock impact: Raw baseline collapsed (-{raw_drop_pct:.1f}%). "
-                "Retraining or dynamic threshold calibration is advised under this severity."
-            )
+        autopsy = (
+            f"Under {name.lower()}, the treated score changed from {cln_norm_acc:.3f} "
+            f"to {cln_stress_acc:.3f}. The raw score changed from {raw_norm_acc:.3f} "
+            f"to {raw_stress_acc:.3f}."
+        )
 
         return CrashSimulationResult(
             stress_id=stress_id,
@@ -339,17 +331,13 @@ class ProductionStressSimulator:
 
         if mean_cln_drop < 15.0 and mean_gain > 0:
             overall_verdict = "HIGHLY_RESILIENT"
-            summary = (
-                f"Across all 4 real-world production stress vectors, Dataset Doctor's remediated pipeline "
-                f"retained +{mean_gain:.1f}% higher operational accuracy over uncleaned baseline data. "
-                f"Average production degradation was bounded at {mean_cln_drop:.1f}% (vs {mean_raw_drop:.1f}% baseline crash)."
-            )
         else:
             overall_verdict = "MODERATELY_STABLE"
-            summary = (
-                f"Remediated pipeline mitigated degradation across stress vectors (+{mean_gain:.1f}% advantage). "
-                "Imputation and outlier bounds prevented zero-division and unseen feature crashes."
-            )
+        summary = (
+            f"Across four simulated stresses, the mean treated minus raw score "
+            f"was {mean_gain / 100:+.3f}. Mean relative score drops were "
+            f"{mean_cln_drop:.1f}% for treated data and {mean_raw_drop:.1f}% for raw data."
+        )
 
         return AutopsyBatteryReport(
             results=results,

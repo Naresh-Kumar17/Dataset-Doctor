@@ -185,3 +185,114 @@ def test_regression_evaluation():
     assert "rmse" in res.train_cv_mean
     assert "mae" in res.train_cv_mean
     assert res.train_cv_mean["r2"] > 0.80
+
+
+@pytest.mark.parametrize("metric", ["mae", "rmse"])
+def test_lower_regression_error_is_better(metric):
+    before = EvalResult("regression", metric, {metric: 4.0}, {metric: 0.1}, {})
+    after = EvalResult("regression", metric, {metric: 2.0}, {metric: 0.1}, {})
+    assert is_significant(metric, before, after) == (True, "improved")
+    assert is_significant(metric, after, before) == (True, "degraded")
+
+
+def test_comparison_verdict_uses_primary_metric_delta():
+    before = EvalResult("regression", "r2", {}, {}, {"r2": 0.1, "mae": 4.0})
+    after = EvalResult("regression", "r2", {}, {}, {"r2": 0.3, "mae": 2.0})
+    assert "+0.2000" in compare_evaluations(before, after).verdict
+
+
+@pytest.mark.parametrize("column", ["entity", "timestamp"])
+def test_sdk_evaluates_with_structured_folds(column):
+    from doctor.api import DatasetDoctor
+
+    frame = pd.DataFrame({
+        "entity": np.repeat(range(12), 6),
+        "timestamp": np.repeat(pd.date_range("2026-01-01", periods=12), 6),
+        "feature": np.arange(72) % 5,
+        "target": [0, 1] * 36,
+    })
+    doc = DatasetDoctor(frame, target="target", task_type="classification")
+    options = {"group_column": column} if column == "entity" else {"time_column": column}
+    train, test = doc.split(**options)
+    assert "f1" in doc.evaluate(fast_mode=True).test_scores
+    with pytest.raises(ValueError, match="disjoint groups|later test period"):
+        evaluate_split(train, train, "target", fast=True, **options)
+
+
+def test_remediation_refits_on_each_training_fold(monkeypatch):
+    from doctor.base import Decision
+    from doctor.issues.nulls.fix import NullFixer
+
+    observed = []
+    original = NullFixer.fit
+
+    def capture(fixer, frame, decision):
+        observed.append(set(frame.index))
+        return original(fixer, frame, decision)
+
+    monkeypatch.setattr(NullFixer, "fit", capture)
+    frame = pd.DataFrame({"feature": [1.0, 2.0, np.nan, 4.0] * 20, "target": [0, 1] * 40})
+    train, test = frame.iloc[:60], frame.iloc[60:]
+    decisions = [Decision("nulls", "feature", "median", {}, "user")]
+    evaluate_split(train, test, "target", fast=True, remediation_decisions=decisions)
+    assert len(observed) == 6
+    assert len({frozenset(rows) for rows in observed[:-1]}) == 5
+    assert all(rows < set(train.index) for rows in observed[:-1])
+    assert observed[-1] == set(train.index)
+
+
+def test_evaluation_rejects_unsupported_task():
+    frame = pd.DataFrame({"feature": range(10), "target": range(10)})
+    with pytest.raises(ValueError, match="Unsupported task type"):
+        evaluate_split(frame.iloc[:8], frame.iloc[8:], "target", task_type="unsupervised")
+
+
+def test_remediation_excludes_outcome_and_preserves_training_only_resampling(monkeypatch):
+    from doctor.base import Decision
+    from doctor.issues.nulls.fix import NullFixer
+    from doctor.issues.imbalance.fix import ImbalanceFixer
+
+    original_null_fit = NullFixer.fit
+    original_transform = ImbalanceFixer.transform
+    imputer_features = []
+    resampled = []
+
+    def watch_fit(fixer, frame, decision):
+        fitted = original_null_fit(fixer, frame, decision)
+        imputer_features.append(fitted["feature_cols"])
+        return fitted
+
+    def watch_resample(fixer, frame, *args, is_test=False, **kwargs):
+        transformed = original_transform(fixer, frame, *args, is_test=is_test, **kwargs)
+        if is_test:
+            pd.testing.assert_frame_equal(transformed, frame)
+        else:
+            resampled.append(len(transformed) > len(frame))
+        return transformed
+
+    monkeypatch.setattr(NullFixer, "fit", watch_fit)
+    monkeypatch.setattr(ImbalanceFixer, "transform", watch_resample)
+    frame = pd.DataFrame({
+        "x": [np.nan, 2.0, 3.0, 4.0] * 20,
+        "predictor": [0.1, 0.5, 0.4, 0.8] * 20,
+        "target": [1, 0, 0, 0] * 20,
+    })
+    decisions = [
+        Decision("nulls", "x", "knn", {"target_column": "misleading"}, "user"),
+        Decision("imbalance", "target", "random_oversample", {}, "user"),
+    ]
+    evaluate_split(frame.iloc[:60], frame.iloc[60:], "target", fast=True,
+                   remediation_decisions=decisions)
+    assert imputer_features == [["predictor"]] * 6
+    assert resampled == [True] * 6
+
+
+def test_baseline_multiclass_scores_and_unseen_test_class():
+    train = pd.DataFrame({"x": range(30), "target": [0, 0, 1, 1, 2] * 6})
+    test = pd.DataFrame({"x": range(30, 36), "target": [0, 0, 1, 1, 2, 2]})
+    result = evaluate_split(train, test, "target", fast=True, cv_folds=2)
+    assert result.majority_baseline["recall"] == pytest.approx(1 / 3, abs=0.0001)
+    assert result.majority_baseline["f1"] == pytest.approx(1 / 6, abs=0.0001)
+    test.loc[35, "target"] = 3
+    with pytest.raises(ValueError, match="target classes absent from training"):
+        evaluate_split(train, test, "target", fast=True)

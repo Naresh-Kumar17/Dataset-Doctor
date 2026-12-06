@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
-from sklearn.model_selection import StratifiedKFold, KFold
+from sklearn.model_selection import GroupKFold, StratifiedKFold, KFold, TimeSeriesSplit
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
@@ -195,7 +195,7 @@ class Preprocessor:
             X_df[f"{col}__freq"] = s_cat.map(fmap).fillna(0.0).astype(float)
 
         if self.target_encoded_cols and can_target_encode:
-            from sklearn.model_selection import KFold, StratifiedKFold
+            from sklearn import __version__ as sklearn_version
             from sklearn.preprocessing import TargetEncoder
             y_arr = np.asarray(y)
             if pd.api.types.is_numeric_dtype(pd.Series(y_arr)) and pd.Series(y_arr).nunique() > 20:
@@ -213,13 +213,17 @@ class Preprocessor:
             if target_type in ("binary", "multiclass"):
                 _, counts = np.unique(y_arr, return_counts=True)
                 n_cv = min(n_cv, max(2, int(counts.min())))
-                cv_obj = StratifiedKFold(n_splits=n_cv, shuffle=True, random_state=self.random_seed)
+                splitter = StratifiedKFold
             else:
-                cv_obj = KFold(n_splits=n_cv, shuffle=True, random_state=self.random_seed)
+                splitter = KFold
+            if tuple(map(int, sklearn_version.split(".")[:2])) >= (1, 9):
+                cv_options = {"cv": splitter(n_splits=n_cv, shuffle=True, random_state=self.random_seed)}
+            else:
+                cv_options = {"cv": n_cv, "shuffle": True, "random_state": self.random_seed}
             te = TargetEncoder(
-                cv=cv_obj,
                 smooth="auto",
                 target_type=target_type,
+                **cv_options,
             )
             te_mat = te.fit_transform(te_in, y_arr)
             if target_type == "multiclass" and hasattr(te, "classes_"):
@@ -406,6 +410,31 @@ def _compute_regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[
     }
 
 
+def _structured_folds(train, test, group_column, time_column, count):
+    if group_column:
+        groups = train[group_column]
+        test_groups = test[group_column]
+        if groups.isna().any() or test_groups.isna().any() or set(groups) & set(test_groups):
+            raise ValueError("Evaluation requires complete and disjoint groups.")
+        count = min(count, groups.nunique())
+        if count < 2:
+            raise ValueError("Group validation requires at least two training groups.")
+        return list(GroupKFold(n_splits=count).split(train, groups=groups))
+
+    times = pd.to_datetime(train[time_column], errors="coerce", utc=True)
+    future = pd.to_datetime(test[time_column], errors="coerce", utc=True)
+    if times.isna().any() or future.isna().any() or times.max() >= future.min():
+        raise ValueError("Evaluation requires valid timestamps and a strictly later test period.")
+    distinct = times.sort_values().unique()
+    count = min(count, len(distinct) - 1)
+    if count < 2:
+        raise ValueError("Chronological validation requires at least three distinct training times.")
+    return [
+        (np.flatnonzero(times.isin(distinct[fit])), np.flatnonzero(times.isin(distinct[validate])))
+        for fit, validate in TimeSeriesSplit(n_splits=count).split(distinct)
+    ]
+
+
 def evaluate_split(
     train_df: pd.DataFrame,
     test_df: pd.DataFrame,
@@ -414,11 +443,21 @@ def evaluate_split(
     fast: bool = False,
     random_seed: int = 42,
     cv_folds: int = 5,
+    *,
+    group_column: Optional[str] = None,
+    time_column: Optional[str] = None,
+    remediation_decisions: Optional[list] = None,
 ) -> EvalResult:
     """
     Evaluates a dataset split using fixed Random Forest models with 5-fold CV on train
     and a final test score on the untouched test partition.
     """
+    task_type = task_type.lower() if isinstance(task_type, str) else task_type
+    if task_type not in {"classification", "regression"}:
+        raise ValueError("Unsupported task type. Choose classification or regression.")
+    if target not in train_df or target not in test_df:
+        raise ValueError("Target column must be present in both evaluation partitions.")
+
     warnings: List[str] = []
     train_clean = train_df.dropna(subset=[target])
     test_clean = test_df.dropna(subset=[target])
@@ -437,6 +476,53 @@ def evaluate_split(
     if X_train_raw.shape[1] == 0:
         raise ValueError("No feature columns available for evaluation.")
 
+    structured = None
+    if group_column or time_column:
+        column = group_column or time_column
+        if (group_column and time_column) or column == target or column not in train_clean or column not in test_clean:
+            raise ValueError("Provide one non-target validation column present in both partitions.")
+        structured = _structured_folds(train_clean, test_clean, group_column, time_column, cv_folds)
+        X_train_raw = X_train_raw.drop(columns=column)
+        X_test_raw = X_test_raw.drop(columns=column)
+        if X_train_raw.shape[1] == 0:
+            raise ValueError("No features remain after excluding the split column.")
+        if task_type == "classification" and any(len(np.unique(y_train_raw[fit])) < 2 for fit, _ in structured):
+            raise ValueError("Each structured classification training fold must contain at least two classes.")
+        if task_type == "regression" and any(len(validate) < 2 for _, validate in structured):
+            raise ValueError("Each structured regression validation fold needs at least two rows.")
+
+    def prepare_pair(fit, held_out):
+        if remediation_decisions:
+            from doctor.pipeline import RemediationPipeline
+
+            pipeline = RemediationPipeline()
+            from dataclasses import replace
+
+            for decision in remediation_decisions:
+                imbalance = decision.issue_id.startswith("imbalance")
+                if decision.column == target and not imbalance:
+                    raise ValueError("Evaluation remediation cannot transform the target.")
+                if decision.issue_id.startswith("null") and decision.option_id in {"knn", "iterative"}:
+                    decision = replace(decision, params={**decision.params, "target_column": target})
+                if decision.issue_id.startswith("outlier") and decision.column == "__multivariate__":
+                    params = {key: value for key, value in decision.params.items() if key not in {"drop_indices", "row_indices"}}
+                    decision = replace(decision, params={**params, "target_column": target})
+                pipeline.record_decision(decision, fit)
+            fit = pipeline.transform(fit)
+            held_out_clean = pipeline.transform(held_out, is_test=True)
+            if not held_out_clean[target].equals(held_out[target]):
+                raise ValueError("Evaluation remediation changed held-out targets.")
+            held_out = held_out_clean
+        return (
+            fit.drop(columns=[target, group_column or time_column], errors="ignore"),
+            fit[target].values,
+            held_out.drop(columns=[target, group_column or time_column], errors="ignore"),
+            held_out[target].values,
+        )
+
+    if remediation_decisions:
+        warnings.append("Remediation parameters are refitted in each fold. If decisions were chosen using all training rows, cross-validation can still favor those decisions.")
+
     n_trees = 50 if fast else 200
     n_jobs_val = optimal_n_jobs(len(train_clean))
     max_cat = 50 if fast else 100
@@ -444,12 +530,16 @@ def evaluate_split(
     if task_type == "classification":
         # 1. Analyze class balance and minority class
         unique_classes, counts = np.unique(y_train_raw, return_counts=True)
+        if len(unique_classes) < 2:
+            raise ValueError("Classification requires at least two training classes.")
+        if not set(y_test_raw).issubset(unique_classes):
+            raise ValueError("The test partition contains target classes absent from training.")
         minority_idx = int(np.argmin(counts))
         minority_label = unique_classes[minority_idx]
         minority_share = float(counts[minority_idx] / len(y_train_raw))
 
         accuracy_reliable = minority_share >= 0.20
-        primary_metric = "f1" if not accuracy_reliable else "f1"
+        primary_metric = "f1"
         if not accuracy_reliable:
             warnings.append(
                 f"Imbalanced target: minority class is {minority_share * 100:.1f}% (< 20%). "
@@ -460,13 +550,9 @@ def evaluate_split(
         majority_idx = int(np.argmax(counts))
         majority_label = unique_classes[majority_idx]
         y_maj_pred = np.full_like(y_test_raw, fill_value=majority_label)
-        majority_baseline = {
-            "accuracy": round(float(accuracy_score(y_test_raw, y_maj_pred)), 4),
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1": 0.0,
-            "pr_auc": 0.0,
-        }
+        majority_baseline = _compute_classification_metrics(
+            y_test_raw, y_maj_pred, None, minority_label, unique_classes,
+        )
 
         # 3. 5-Fold Stratified Cross-Validation on TRAIN
         min_class_samples = int(np.min(counts))
@@ -477,11 +563,10 @@ def evaluate_split(
         skf = StratifiedKFold(n_splits=actual_splits, shuffle=True, random_state=random_seed)
         fold_metrics: List[Dict[str, float]] = []
 
-        for train_fold_idx, val_fold_idx in skf.split(X_train_raw, y_train_raw):
-            X_tr = X_train_raw.iloc[train_fold_idx]
-            y_tr = y_train_raw[train_fold_idx]
-            X_val = X_train_raw.iloc[val_fold_idx]
-            y_val = y_train_raw[val_fold_idx]
+        for train_fold_idx, val_fold_idx in (structured or skf.split(X_train_raw, y_train_raw)):
+            X_tr, y_tr, X_val, y_val = prepare_pair(
+                train_clean.iloc[train_fold_idx], train_clean.iloc[val_fold_idx]
+            )
 
             prep = Preprocessor(max_categories=max_cat)
             X_tr_enc = prep.fit_transform(X_tr)
@@ -520,11 +605,12 @@ def evaluate_split(
 
         # 4. Final Untouched Test Evaluation
         full_prep = Preprocessor(max_categories=max_cat)
-        X_train_full = full_prep.fit_transform(X_train_raw)
-        X_test_full = full_prep.transform(X_test_raw)
+        final_train, final_y, final_test, _ = prepare_pair(train_clean, test_clean)
+        X_train_full = full_prep.fit_transform(final_train)
+        X_test_full = full_prep.transform(final_test)
 
         final_clf = RandomForestClassifier(n_estimators=n_trees, random_state=random_seed, n_jobs=n_jobs_val)
-        final_clf.fit(X_train_full, y_train_raw)
+        final_clf.fit(X_train_full, final_y)
         y_test_pred = final_clf.predict(X_test_full)
 
         y_test_prob = None
@@ -563,11 +649,10 @@ def evaluate_split(
         kf = KFold(n_splits=cv_folds, shuffle=True, random_state=random_seed)
         fold_metrics = []
 
-        for train_fold_idx, val_fold_idx in kf.split(X_train_raw, y_train_raw):
-            X_tr = X_train_raw.iloc[train_fold_idx]
-            y_tr = y_train_raw[train_fold_idx]
-            X_val = X_train_raw.iloc[val_fold_idx]
-            y_val = y_train_raw[val_fold_idx]
+        for train_fold_idx, val_fold_idx in (structured or kf.split(X_train_raw, y_train_raw)):
+            X_tr, y_tr, X_val, y_val = prepare_pair(
+                train_clean.iloc[train_fold_idx], train_clean.iloc[val_fold_idx]
+            )
 
             prep = Preprocessor(max_categories=max_cat)
             X_tr_enc = prep.fit_transform(X_tr)
@@ -590,11 +675,12 @@ def evaluate_split(
 
         # Untouched test evaluation
         full_prep = Preprocessor(max_categories=max_cat)
-        X_train_full = full_prep.fit_transform(X_train_raw)
-        X_test_full = full_prep.transform(X_test_raw)
+        final_train, final_y, final_test, _ = prepare_pair(train_clean, test_clean)
+        X_train_full = full_prep.fit_transform(final_train)
+        X_test_full = full_prep.transform(final_test)
 
         final_reg = RandomForestRegressor(n_estimators=n_trees, random_state=random_seed, n_jobs=n_jobs_val)
-        final_reg.fit(X_train_full, y_train_raw)
+        final_reg.fit(X_train_full, final_y)
         y_test_pred = final_reg.predict(X_test_full)
         test_scores = _compute_regression_metrics(y_test_raw, y_test_pred)
 
@@ -616,7 +702,7 @@ def is_significant(
     prefer_test: bool = False,
 ) -> Tuple[bool, str]:
     """
-    Determines if a metric delta is statistically meaningful or within noise.
+    Applies a descriptive threshold based on baseline fold variability.
     A change smaller than the CV standard deviation is classified as "within noise".
     """
     if prefer_test:
@@ -628,6 +714,8 @@ def is_significant(
     std = before_result.train_cv_std.get(metric, 0.0)
 
     delta = after_score - before_score
+    if metric in {"rmse", "mae"}:
+        delta = -delta
     if abs(delta) <= std or abs(delta) < 1e-4:
         return False, "within noise"
     elif delta > 0:

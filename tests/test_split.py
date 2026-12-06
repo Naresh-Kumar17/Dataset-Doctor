@@ -111,3 +111,23 @@ def test_missing_target_column_raises_error(imbalanced_classification_df):
     """Attempting to split with non-existent target column raises ValueError."""
     with pytest.raises(ValueError, match="not found in dataframe columns"):
         split_dataset(imbalanced_classification_df, target="non_existent_column")
+
+
+def test_group_split_keeps_entities_together():
+    from doctor.split import SplitConfig
+
+    frame = pd.DataFrame({"entity": np.repeat(range(10), 4), "target": [0, 1] * 20})
+    split = split_dataset(frame, "target", config=SplitConfig(group_column="entity"))
+    assert set(split.train_df.entity).isdisjoint(split.test_df.entity)
+    assert len(split.train_df) + len(split.test_df) == len(frame)
+
+
+def test_chronological_split_keeps_tied_times_together():
+    from doctor.split import SplitConfig
+
+    frame = pd.DataFrame({"when": ["2026-01-03", "2026-01-01", "2026-01-02"] * 3,
+                          "target": range(9)})
+    split = split_dataset(frame, "target", task_type="regression",
+                          config=SplitConfig(time_column="when"))
+    assert split.train_df.when.max() < split.test_df.when.min()
+    assert len(split.test_df) == 3
