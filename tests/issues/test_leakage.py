@@ -198,3 +198,14 @@ def test_leakage_user_override(leakage_df):
     res = pipeline.transform(leakage_df, is_test=False)
     assert "target_copy" in res.columns
     assert len(res) == len(leakage_df)
+
+
+def test_strong_predictive_signal_requires_provenance_review():
+    rng = np.random.default_rng(12)
+    prior_measurement = rng.normal(size=150)
+    frame = pd.DataFrame({"prior": prior_measurement,
+                          "target": prior_measurement + rng.normal(0, 0.01, 150)})
+    issues = LeakageDetector().detect(frame, DetectionContext(target_column="target"))
+    finding = next(issue for issue in issues if issue.column == "prior")
+    assert finding.certainty == "possible"
+    assert LeakageAdvisor().advise(finding, frame).confidence == "close call"

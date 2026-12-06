@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.session import create_session, SESSIONS
-from doctor.base import Decision, DetectionContext
+from doctor.base import Decision, DetectionContext, Issue
 from doctor.evaluate import Preprocessor
 from doctor.experiment import MultiModelExperiment
 from doctor.issues.duplicates.advise import DuplicateAdvisor
@@ -71,11 +71,13 @@ def test_leakage_nonlinear_categorical_group_and_descending_time():
     assert "nonlinear_leak" in by_col
     assert by_col["nonlinear_leak"].evidence["subtype"] == "nonlinear_proxy"
     assert by_col["nonlinear_leak"].severity == "high"
+    assert by_col["nonlinear_leak"].certainty == "possible"
     assert by_col["nonlinear_leak"].evidence["nmi"] >= 0.70
 
     assert "disposition_code" in by_col
     assert by_col["disposition_code"].evidence["subtype"] == "categorical_proxy"
     assert by_col["disposition_code"].severity == "high"
+    assert by_col["disposition_code"].certainty == "possible"
 
     assert "patient_id" in by_col
     assert by_col["patient_id"].evidence["subtype"] == "group_leak_risk"
@@ -125,6 +127,7 @@ def test_leakage_nonlinear_regression_and_epoch_timestamp():
     by_col = {i.column: i for i in issues}
     assert by_col["abs_proxy"].evidence["subtype"] == "nonlinear_proxy"
     assert by_col["abs_proxy"].evidence["cv_score"] >= 0.90
+    assert by_col["abs_proxy"].certainty == "possible"
     assert by_col["event_time"].evidence["subtype"] == "time_order_risk"
 
 
@@ -208,13 +211,11 @@ def test_power_transform_yeo_johnson_and_signed_skew_advisor():
 
     # Signed skewed issue puts power_transform in shortlist ahead of log_transform
     advisor = OutlierAdvisor()
-    iss = OutlierDetector().detect(df_train, ctx=DetectionContext(target_column="target"))
-    if iss:
-        rec = advisor.advise(iss[0], df_train, target="target", measure=False)
-        opt_ids = [o.id for o in rec.options]
-        assert "power_transform" in opt_ids
-        if "log_transform" in opt_ids:
-            assert opt_ids.index("power_transform") < opt_ids.index("log_transform")
+    issue = Issue("outliers", "balance_delta", "medium", "possible", "Skewed fixture", "",
+                  {"is_skewed": True})
+    rec = advisor.advise(issue, df_train, target="target", measure=False)
+    opt_ids = [option.id for option in rec.options]
+    assert opt_ids.index("power_transform") < opt_ids.index("log_transform")
 
 
 def test_outliers_route_handles_multivariate_sentinel():

@@ -271,3 +271,67 @@ def test_decide_does_not_overwrite_uploaded_session_with_sample():
     prof = client.get("/profile")
     assert prof.status_code == 200
     assert "custom.csv" in prof.text
+
+
+def test_export_csv_roundtrip_preserves_nulls_honest_scores_and_target():
+    client = TestClient(app)
+    rng = np.random.default_rng(123)
+    n = 60
+    df = pd.DataFrame({
+        "patient_id": [f"PT_{i:03d}" for i in range(n)],
+        "city": ["Austin" if i % 5 != 0 else np.nan for i in range(n)],
+        "score_txt": [f"${50 + i}" if i % 4 != 0 else np.nan for i in range(n)],
+        "flag_mix": rng.choice(["Yes", "No", "True", "False", "1", "0"], size=n),
+        "leak_copy": [0 if i % 3 else 1 for i in range(n)],
+        "outcome_main": [0 if i % 3 else 1 for i in range(n)],
+    })
+    csv_bytes = df.to_csv(index=False).encode("utf-8")
+    up1 = client.post("/upload", files={"file": ("raw.csv", csv_bytes, "text/csv")}, headers={"x-requested-with": "XMLHttpRequest"})
+    assert up1.status_code == 200
+    sid1 = up1.cookies.get("session_id")
+
+    # Clean everything via Cure All
+    cure = client.post("/decide/cure_all")
+    assert cure.status_code == 200
+
+    # Export CSV and verify no literal 'nan' strings corrupt object columns
+    dl = client.get("/decide/export_csv")
+    assert dl.status_code == 200
+    assert ",nan," not in dl.text and ",nan\n" not in dl.text
+
+    # Re-upload exported CSV into a fresh session and confirm consistent score & target
+    client2 = TestClient(app)
+    up2 = client2.post(
+        "/upload",
+        files={"file": ("cleaned_dataset.csv", dl.content, "text/csv")},
+        headers={"x-requested-with": "XMLHttpRequest"},
+    )
+    assert up2.status_code == 200
+    sid2 = up2.cookies.get("session_id")
+
+    from app.session import get_session
+    sess1 = get_session(sid1)
+    sess2 = get_session(sid2)
+    assert sess2.target_column == "outcome_main"
+
+    qa1 = DataQualityAssessor().assess(
+        sess1.df, target_column=sess1.target_column, task_type=sess1.task_type,
+        decisions=sess1.decisions, already_applied=True,
+    )
+    qa2 = DataQualityAssessor().assess(
+        sess2.df, target_column=sess2.target_column, task_type=sess2.task_type,
+        decisions=[], already_applied=True,
+    )
+    assert qa2.overall_score == qa1.data_score
+    assert qa1.overall_score == 100 and qa2.overall_score == 100
+
+    # Stale prior null decision must NOT mask new nulls introduced later (already_applied=True)
+    df_stale = pd.DataFrame({"x": [1.0, np.nan, 3.0, 4.0, 5.0, 6.0], "target": [0, 1, 0, 1, 0, 1]})
+    qa_stale = DataQualityAssessor().assess(
+        df_stale,
+        target_column="target",
+        decisions=[Decision(issue_id="nulls", column="x", option_id="median", params={}, decided_by="user")],
+        already_applied=True,
+    )
+    assert qa_stale.overall_score < 100
+    assert qa_stale.domain_summaries["nulls"].unresolved_issues == 1

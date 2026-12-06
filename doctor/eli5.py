@@ -136,7 +136,7 @@ ELI5_CATALOG: Dict[str, Dict[str, str]] = {
         ),
         "why_it_matters": (
             "Ad-hoc Jupyter notebook cleaning code is rarely reproducible in production pipelines. "
-            "Dataset Doctor guarantees mathematical bit-for-bit reproducibility."
+            "Compare dataset fingerprints when repeating the run in the recorded environment."
         ),
         "how_we_fix_it": (
             "We generate a clean, self-contained Python script ('reproduce.py') with zero proprietary dependencies "

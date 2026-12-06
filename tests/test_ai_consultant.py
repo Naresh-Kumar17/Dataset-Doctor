@@ -79,12 +79,18 @@ def test_ai_consultant_offline_clean_dataset(clean_df):
         provider="offline",
     )
 
+    assert report.survival_forecast.startswith("Heuristic assessment")
+    assert "%" not in report.survival_forecast
     assert report.patient_status in ("STABLE", "EXCELLENT")
     assert "CLINICAL CONSULTATION" in report.discharge_letter_markdown
 
 
-def test_ai_consultant_fallback_on_invalid_key(clean_df):
-    """When an invalid Gemini or OpenAI key is passed, consultant gracefully falls back to offline engine."""
+def test_ai_consultant_fallback_on_invalid_key(clean_df, monkeypatch, caplog):
+    """Provider failures fall back locally without logging provider details."""
+    def fail_request(*args, **kwargs):
+        raise OSError("sensitive-provider-detail")
+
+    monkeypatch.setattr("urllib.request.urlopen", fail_request)
     consultant = AIConsultant()
     report = consultant.consult(
         df=clean_df,
@@ -95,3 +101,14 @@ def test_ai_consultant_fallback_on_invalid_key(clean_df):
     # Must not raise an unhandled exception; must gracefully return offline report
     assert report is not None
     assert report.provider == "Built-In Expert Diagnostic Synthesizer (Offline)"
+    assert 'sensitive-provider-detail' not in caplog.text
+
+
+def test_missing_assessment_stays_unassessed_and_offline(monkeypatch):
+    def unexpected_provider(*args, **kwargs):
+        pytest.fail("Default consultation attempted an external provider")
+
+    monkeypatch.setattr(AIConsultant, "_consult_gemini", unexpected_provider)
+    report = AIConsultant(gemini_api_key="fixture").consult()
+    assert report.patient_status == "UNASSESSED"
+    assert "100/100" not in report.discharge_letter_markdown

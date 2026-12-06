@@ -306,11 +306,16 @@ class TypeDetector(Detector):
             cleaned = "-" + cleaned
         return cleaned
 
+    BOOLEAN_TEXT_VOCAB = {"yes", "no", "y", "n", "true", "false", "t", "f"}
+    BOOLEAN_FULL_VOCAB = BOOLEAN_TEXT_VOCAB | {"1", "0"}
+
     def _check_boolean_representation(self, s: pd.Series, col: str) -> Tuple[bool, Dict[str, Any]]:
         """
-        Detects binary yes/no, Y/N, True/False string columns.
+        Detects binary yes/no, Y/N, True/False string columns, including mixed boolean vocabularies.
         """
         uniques = set(s.str.lower().unique())
+        if not uniques:
+            return False, {}
         for bset in self.BOOLEAN_SETS:
             if uniques == bset or (len(uniques) == 1 and uniques.issubset(bset)):
                 evidence = {
@@ -319,6 +324,13 @@ class TypeDetector(Detector):
                     "unique_values": sorted(list(uniques)),
                 }
                 return True, evidence
+        if uniques.issubset(self.BOOLEAN_FULL_VOCAB) and (uniques & self.BOOLEAN_TEXT_VOCAB):
+            evidence = {
+                "kind": "boolean",
+                "column": col,
+                "unique_values": sorted(list(uniques)),
+            }
+            return True, evidence
         return False, {}
 
     def _check_date_formats(self, s: pd.Series, col: str) -> Tuple[bool, Dict[str, Any]]:

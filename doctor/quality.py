@@ -44,6 +44,7 @@ class QualityAssessment:
     letter_grade: str = "A"
     layman_verdict: str = "HEALTHY"
     layman_summary: str = ""
+    data_score: Optional[int] = None
 
     def can_train_model(self, allow_override: bool = False) -> Tuple[bool, str]:
         """
@@ -74,6 +75,47 @@ class QualityAssessment:
         return self.critical_blockers
 
 
+POLICY_ONLY_OPTIONS = {
+    "keep_with_acknowledgement",
+    "time_split",
+    "group_split",
+    "class_weight",
+    "threshold_tuning",
+    "deduplicate_before_split",
+}
+
+
+def _classify_issue_penalty(
+    dom_id: str,
+    iss: Issue,
+    target_column: Optional[str],
+) -> Tuple[int, bool, bool, Optional[str]]:
+    """
+    Returns (penalty, is_critical, is_warning, blocker_msg) for a single unresolved issue.
+    """
+    is_informational = (
+        iss.certainty == "possible"
+        or iss.evidence.get("kind") == "id_like"
+        or (dom_id == "imbalance" and iss.evidence.get("minority_share", 0.0) >= 0.15)
+    )
+    if dom_id == "leakage" and iss.severity == "high":
+        if iss.certainty == "possible":
+            return 6, False, True, None
+        return 25, True, False, f"Direct target leakage in column '{iss.column}' ({iss.title})"
+    if iss.severity == "high":
+        blocker = None
+        crit = False
+        if dom_id == "nulls" and iss.column == target_column:
+            crit = True
+            blocker = f"Target column '{target_column}' contains unhandled missing values"
+        return 15, crit, True, blocker
+    if not is_informational:
+        if iss.severity == "medium":
+            return 6, False, True, None
+        return 2, False, False, None
+    return 0, False, False, None
+
+
 class DataQualityAssessor:
     """
     Evaluates dataset readiness across all 6 diagnostic dimensions.
@@ -93,6 +135,7 @@ class DataQualityAssessor:
         task_type: Optional[str] = None,
         decisions: Optional[List[Decision]] = None,
         precomputed_issues: Optional[Dict[str, List[Issue]]] = None,
+        already_applied: bool = False,
     ) -> QualityAssessment:
         ctx = DetectionContext(target_column=target_column, task_type=task_type or "classification")
 
@@ -130,6 +173,10 @@ class DataQualityAssessor:
                 col = getattr(dec, "column", None)
 
             if opt_id in ("leave", "skip"):
+                continue
+
+            # When evaluating an already-mutated DataFrame, data-cleaning decisions never hide active flaws still present in df
+            if already_applied and opt_id not in POLICY_ONLY_OPTIONS:
                 continue
 
             domain = iss_id
@@ -207,30 +254,16 @@ class DataQualityAssessor:
                     dom_unresolved_issues.append(iss)
                     unresolved_all.append(iss)
 
-                    # Informational or possible issues do not penalize clean score
-                    is_informational = (
-                        iss.certainty == "possible"
-                        or iss.evidence.get("kind") == "id_like"
-                        or (dom_id == "imbalance" and iss.evidence.get("minority_share", 0.0) >= 0.15)
+                    iss_pen, iss_crit, iss_warn, blocker_msg = _classify_issue_penalty(
+                        dom_id, iss, target_column
                     )
-
-                    # Assess penalties and blockers
-                    if dom_id == "leakage" and iss.severity == "high":
+                    penalty += iss_pen
+                    if iss_crit:
                         has_critical = True
-                        critical_blockers.append(f"Direct target leakage in column '{iss.column}' ({iss.title})")
-                        penalty += 25
-                    elif iss.severity == "high":
+                    if iss_warn:
                         has_warning = True
-                        penalty += 15
-                        if dom_id == "nulls" and iss.column == target_column:
-                            has_critical = True
-                            critical_blockers.append(f"Target column '{target_column}' contains unhandled missing values")
-                    elif not is_informational:
-                        if iss.severity == "medium":
-                            has_warning = True
-                            penalty += 6
-                        else:
-                            penalty += 2
+                    if blocker_msg:
+                        critical_blockers.append(blocker_msg)
 
                 findings.append(f"{iss.title} ({iss.severity.upper()})")
 
@@ -253,6 +286,14 @@ class DataQualityAssessor:
                 resolved_issues=dom_resolved,
                 findings=findings[:5],
             )
+
+        # Compute raw CSV data quality score (with zero policy exemptions)
+        raw_penalty = sum(
+            _classify_issue_penalty(dom_id, iss, target_column)[0]
+            for dom_id, iss_list in all_detected.items()
+            for iss in iss_list
+        )
+        data_score = max(0, min(100, 100 - raw_penalty))
 
         # Compute overall quality score (0 to 100)
         overall_score = max(0, min(100, 100 - penalty))
@@ -307,4 +348,5 @@ class DataQualityAssessor:
             letter_grade=letter_grade,
             layman_verdict=layman_verdict,
             layman_summary=layman_summary,
+            data_score=data_score,
         )
