@@ -32,51 +32,31 @@ SAMPLE_PIPELINE = Path(__file__).resolve().parent.parent.parent / "data" / "plan
 SAMPLE_EXPLAINABILITY = Path(__file__).resolve().parent.parent.parent / "data" / "planted" / "explainability.csv"
 
 
-def _get_train_test_splits(df: pd.DataFrame, target_col: str, task_type: str | None, session: object | None):
-    """Computes or retrieves honest stratified/deterministic train/test splits and index-aligned raw slices."""
-    from doctor.split import split_dataset
+def _diagnostic_holdout(df, target, task_type, session):
+    from doctor.split import SplitConfig, split_dataset
 
-    if len(df) < 10 or not target_col or target_col not in df.columns:
-        return None, None, None, None
+    source = session.raw_df if session and session.raw_df is not None else df
+    mode = session.split_mode if session else "random"
+    return split_dataset(
+        source, target, task_type=task_type,
+        config=SplitConfig(
+            group_column=session.split_column if mode == "group" else None,
+            time_column=session.split_column if mode == "time" else None,
+        ),
+    )
 
-    split = None
-    if session is not None and getattr(session, "split", None) is not None:
-        cached = session.split
-        if getattr(cached, "target_column", None) == target_col and len(cached.train_df) + len(cached.test_df) <= len(df):
-            split = cached
 
-    if split is None:
-        try:
-            split = split_dataset(
-                df,
-                target=target_col,
-                task_type=task_type if task_type in ("classification", "regression") else None,
-                random_seed=42,
-            )
-            if session is not None:
-                session.split = split
-        except ValueError:
-            n_train = int(len(df) * 0.8)
-            tr = df.iloc[:n_train].copy()
-            te = df.iloc[n_train:].copy()
-            return tr, te, tr, te
+def _evaluation_decisions(session, target):
+    from doctor.base import Decision
 
-    tr = split.train_df.copy()
-    te = split.test_df.copy()
-
-    raw_df_src = session.raw_df if (session and getattr(session, "raw_df", None) is not None and target_col in session.raw_df.columns) else None
-    if raw_df_src is not None:
-        tr_idx = raw_df_src.index.intersection(split.train_indices)
-        te_idx = raw_df_src.index.intersection(split.test_indices)
-        if len(tr_idx) >= 10 and len(te_idx) >= 2:
-            raw_tr = raw_df_src.loc[tr_idx].copy()
-            raw_te = raw_df_src.loc[te_idx].copy()
-        else:
-            raw_tr, raw_te = tr, te
-    else:
-        raw_tr, raw_te = tr, te
-
-    return tr, te, raw_tr, raw_te
+    return [
+        Decision(
+            item["issue_id"], item.get("column"), item["option_id"],
+            item.get("params") or {}, item["decided_by"],
+        )
+        for item in (session.decisions if session else ())
+        if item.get("column") != target or item["issue_id"].startswith("imbalance")
+    ]
 
 
 @router.get("/module/{module_id}", response_class=HTMLResponse)
@@ -250,30 +230,6 @@ def get_module_page(module_id: str, request: Request):
     split_info = None
     split_mode = session.split_mode if session else "random"
     split_error = None
-
-    def evaluation_decisions(target):
-        from doctor.base import Decision
-
-        return [
-            Decision(
-                item["issue_id"], item.get("column"), item["option_id"],
-                item.get("params") or {}, item["decided_by"],
-            )
-            for item in (session.decisions if session else ())
-            if item.get("column") != target or item["issue_id"].startswith("imbalance")
-        ]
-
-    def diagnostic_holdout():
-        from doctor.split import SplitConfig, split_dataset
-
-        source = session.raw_df if session and session.raw_df is not None else df
-        return split_dataset(
-            source, target_col, task_type=task_type,
-            config=SplitConfig(
-                group_column=session.split_column if split_mode == "group" else None,
-                time_column=session.split_column if split_mode == "time" else None,
-            ),
-        )
 
     eval_result = None
     split_demo = None
@@ -469,7 +425,7 @@ def get_module_page(module_id: str, request: Request):
                     random_seed=42,
                     group_column=config.group_column,
                     time_column=config.time_column,
-                    remediation_decisions=evaluation_decisions(target),
+                    remediation_decisions=_evaluation_decisions(session, target),
                 )
                 if split_mode == "random" and split_info.task_type == "classification":
                     split_demo = run_split_order_demo(evaluation_df, target=target, random_seed=42)
@@ -584,8 +540,8 @@ def get_module_page(module_id: str, request: Request):
             group = session.split_column if split_mode == "group" else None
             time = session.split_column if split_mode == "time" else None
             try:
-                split = diagnostic_holdout()
-                decisions = evaluation_decisions(target_col)
+                split = _diagnostic_holdout(df, target_col, task_type, session)
+                decisions = _evaluation_decisions(session, target_col)
                 experiment_result = MultiModelExperiment().run_experiment(
                     split.train_df, split.test_df, target_col, task_type=split.task_type,
                     group_column=group, time_column=time,
@@ -626,9 +582,9 @@ def get_module_page(module_id: str, request: Request):
                 from doctor.evaluate import Preprocessor, optimal_n_jobs
                 from doctor.pipeline import fit_evaluation_remediation
                 from sklearn.ensemble import RandomForestClassifier
-                split = diagnostic_holdout()
+                split = _diagnostic_holdout(df, target_col, task_type, session)
                 tr, te = fit_evaluation_remediation(
-                    split.train_df, split.test_df, target_col, evaluation_decisions(target_col),
+                    split.train_df, split.test_df, target_col, _evaluation_decisions(session, target_col),
                     split_column=session.split_column if split_mode != "random" else None,
                 )
 
@@ -667,13 +623,13 @@ def get_module_page(module_id: str, request: Request):
             try:
                 from doctor.explainability import ModelExplainer
                 explainer = ModelExplainer(n_repeats=5, random_state=42)
-                tr = diagnostic_holdout().train_df
+                tr = _diagnostic_holdout(df, target_col, task_type, session).train_df
                 if len(tr) >= 10:
                     attribution_profile = explainer.explain(
                         tr, target_column=target_col,
                         group_column=session.split_column if split_mode == "group" else None,
                         time_column=session.split_column if split_mode == "time" else None,
-                        remediation_decisions=evaluation_decisions(target_col),
+                        remediation_decisions=_evaluation_decisions(session, target_col),
                     )
             except ValueError:
                 split_error = "Explainability could not score the selected validation partition and cleaning decisions."
@@ -837,10 +793,19 @@ async def post_simulate_crash(request: Request):
         )
 
     try:
+        from doctor.pipeline import fit_evaluation_remediation
         from doctor.simulator import ProductionStressSimulator
-        tr, te, raw_tr, raw_te = _get_train_test_splits(df, target, session.task_type if session else None, session)
-        if tr is None or te is None:
+        split = _diagnostic_holdout(df, target, session.task_type if session else None, session)
+        raw_tr, raw_te = split.train_df, split.test_df
+        if len(raw_tr) < 10 or len(raw_te) < 2:
             return JSONResponse(status_code=200, content={"status": "unavailable", "message": "Insufficient rows to run crash simulation."})
+        split_column = session.split_column if session and session.split_mode != "random" else None
+        tr, te = fit_evaluation_remediation(
+            raw_tr, raw_te, target, _evaluation_decisions(session, target), split_column=split_column,
+        )
+        if split_column:
+            raw_tr = raw_tr.drop(columns=split_column)
+            raw_te = raw_te.drop(columns=split_column)
 
         sim = ProductionStressSimulator(random_seed=42)
         if stress_id in ("covariate_drift", "outage_missingness", "category_shock", "extreme_tail_surge"):

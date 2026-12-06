@@ -776,6 +776,7 @@ def test_web_model_diagnostics_replay_cleaning_on_original_partitions(monkeypatc
     from doctor.issues.nulls.fix import NullFixer
     from doctor.loader import load_csv
     from doctor import pipeline
+    from doctor.simulator import ProductionStressSimulator
     from doctor.split import SplitConfig, split_dataset
 
     data = "entity,timestamp,feature,target\n" + "".join(
@@ -799,7 +800,9 @@ def test_web_model_diagnostics_replay_cleaning_on_original_partitions(monkeypatc
     original_score = MultiModelExperiment._score_partition
     original_analyze = ModelErrorAnalyzer.analyze
     original_replay = pipeline.fit_evaluation_remediation
+    original_stress = ProductionStressSimulator.run_stress_vector
     attribution_inputs = []
+    stress_inputs = []
 
     def record_fit(fixer, frame, decision):
         if decision.column == "feature":
@@ -822,6 +825,12 @@ def test_web_model_diagnostics_replay_cleaning_on_original_partitions(monkeypatc
         attribution_inputs.append((cleaned_validation.index.tolist(), cleaned_validation[target].tolist()))
         return cleaned_fit, cleaned_validation
 
+    def record_stress(simulator, stress_id, raw_train, raw_test, clean_train, clean_test, target):
+        assert not column or all(column not in frame.columns for frame in (raw_train, raw_test, clean_train, clean_test))
+        assert raw_test[target].equals(clean_test[target])
+        stress_inputs.append((raw_train.index.tolist(), raw_test.index.tolist(), clean_train.index.tolist()))
+        return original_stress(simulator, stress_id, raw_train, raw_test, clean_train, clean_test, target)
+
     with TestClient(app) as browser:
         assert browser.post("/upload", files={"file": ("data.csv", data, "text/csv")}).status_code == 200
         assert browser.post("/target", data={
@@ -835,6 +844,8 @@ def test_web_model_diagnostics_replay_cleaning_on_original_partitions(monkeypatc
         monkeypatch.setattr(ModelErrorAnalyzer, "analyze", record_analysis)
         report = browser.get("/module/multi_model")
         errors = browser.get("/module/error_analysis")
+        monkeypatch.setattr(ProductionStressSimulator, "run_stress_vector", record_stress)
+        stress = browser.post("/api/simulate-crash", json={"stress_id": "covariate_drift"})
         monkeypatch.setattr(pipeline, "fit_evaluation_remediation", record_attribution)
         attribution = browser.get("/module/explainability")
 
@@ -844,6 +855,7 @@ def test_web_model_diagnostics_replay_cleaning_on_original_partitions(monkeypatc
     if mode == "random":
         expected_fits.append(outer.train_indices)  # Paired stress simulation
     expected_fits.append(outer.train_indices)  # Error Analysis
+    expected_fits.append(outer.train_indices)  # Standalone stress simulation
     expected_fits.append(attribution_split.train_indices)
     assert seen_fits == expected_fits
     assert scored == [
@@ -856,3 +868,6 @@ def test_web_model_diagnostics_replay_cleaning_on_original_partitions(monkeypatc
     assert attribution.status_code == 200
     assert "PREDICTIVE IMPORTANCE" in attribution.text
     assert attribution_inputs == [(attribution_split.test_indices, attribution_split.test_df.target.tolist())]
+    assert stress.status_code == 200
+    assert stress.json()["status"] == "success"
+    assert stress_inputs == [(outer.train_indices, outer.test_indices, [i for i in outer.train_indices if i % 7])]
