@@ -667,17 +667,16 @@ def get_module_page(module_id: str, request: Request):
             try:
                 from doctor.explainability import ModelExplainer
                 explainer = ModelExplainer(n_repeats=5, random_state=42)
-                if split_mode == "random":
-                    tr, _, _, _ = _get_train_test_splits(df, target_col, task_type, session)
-                else:
-                    tr = diagnostic_holdout().train_df
-                if tr is not None and len(tr) >= 10:
+                tr = diagnostic_holdout().train_df
+                if len(tr) >= 10:
                     attribution_profile = explainer.explain(
                         tr, target_column=target_col,
                         group_column=session.split_column if split_mode == "group" else None,
                         time_column=session.split_column if split_mode == "time" else None,
+                        remediation_decisions=evaluation_decisions(target_col),
                     )
             except ValueError:
+                split_error = "Explainability could not score the selected validation partition and cleaning decisions."
                 attribution_profile = None
             except Exception:
                 logger.exception("Error running explainability module")
