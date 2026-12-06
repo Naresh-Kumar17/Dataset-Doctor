@@ -2186,6 +2186,7 @@
       {% endif %}
 
   {% elif module.id == 'error_analysis' %}
+    {% if split_error %}<p role="alert">{{ split_error }}</p>{% endif %}
     {% if split_mode != "random" %}<p>{{ "Grouped" if split_mode == "group" else "Chronological" }} holdout on original data.</p>{% endif %}
     <!-- Phase 16: Model Error Analysis & Diagnostics Workbench -->
     {% if error_profile %}

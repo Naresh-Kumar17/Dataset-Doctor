@@ -769,7 +769,8 @@ def test_web_structured_baseline(mode, column, label):
 @pytest.mark.parametrize(("mode", "column"), [
     ("random", ""), ("group", "entity"), ("time", "timestamp"),
 ])
-def test_web_multi_model_replays_cleaning_on_original_partitions(monkeypatch, mode, column):
+def test_web_model_diagnostics_replay_cleaning_on_original_partitions(monkeypatch, mode, column):
+    from doctor.diagnostics import ModelErrorAnalyzer
     from doctor.experiment import MultiModelExperiment
     from doctor.issues.nulls.fix import NullFixer
     from doctor.loader import load_csv
@@ -788,8 +789,10 @@ def test_web_multi_model_replays_cleaning_on_original_partitions(monkeypatch, mo
     inner = split_dataset(outer.train_df, "target", "classification", config=config)
     seen_fits = []
     scored = []
+    analyzed = []
     original_fit = NullFixer.fit
     original_score = MultiModelExperiment._score_partition
+    original_analyze = ModelErrorAnalyzer.analyze
 
     def record_fit(fixer, frame, decision):
         if decision.column == "feature":
@@ -801,6 +804,11 @@ def test_web_multi_model_replays_cleaning_on_original_partitions(monkeypatch, mo
         scored.append((train.index.tolist(), test.index.tolist(), test[target].tolist()))
         return original_score(experiment, train, test, target, task)
 
+    def record_analysis(analyzer, model, test, target_column, **kwargs):
+        assert not column or column not in test.columns
+        analyzed.append((test.index.tolist(), test[target_column].tolist()))
+        return original_analyze(analyzer, model, test, target_column, **kwargs)
+
     with TestClient(app) as browser:
         assert browser.post("/upload", files={"file": ("data.csv", data, "text/csv")}).status_code == 200
         assert browser.post("/target", data={
@@ -811,15 +819,21 @@ def test_web_multi_model_replays_cleaning_on_original_partitions(monkeypatch, mo
         }).status_code == 200
         monkeypatch.setattr(NullFixer, "fit", record_fit)
         monkeypatch.setattr(MultiModelExperiment, "_score_partition", record_score)
+        monkeypatch.setattr(ModelErrorAnalyzer, "analyze", record_analysis)
         report = browser.get("/module/multi_model")
+        errors = browser.get("/module/error_analysis")
 
     assert report.status_code == 200
     assert "MULTI-MODEL EVALUATION MATRIX" in report.text
     expected_fits = [inner.train_indices, outer.train_indices]
     if mode == "random":
         expected_fits.append(outer.train_indices)  # Paired stress simulation
+    expected_fits.append(outer.train_indices)  # Error Analysis
     assert seen_fits == expected_fits
     assert scored == [
         ([i for i in split.train_indices if i % 7], split.test_indices, split.test_df.target.tolist())
         for split in (inner, outer)
     ]
+    assert errors.status_code == 200
+    assert "TRUE POSITIVES (TP)" in errors.text
+    assert analyzed == [(outer.test_indices, outer.test_df.target.tolist())]

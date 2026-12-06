@@ -624,13 +624,13 @@ def get_module_page(module_id: str, request: Request):
             try:
                 from doctor.diagnostics import ModelErrorAnalyzer
                 from doctor.evaluate import Preprocessor, optimal_n_jobs
+                from doctor.pipeline import fit_evaluation_remediation
                 from sklearn.ensemble import RandomForestClassifier
-                if split_mode == "random":
-                    tr, te, _, _ = _get_train_test_splits(df, target_col, task_type, session)
-                else:
-                    split = diagnostic_holdout()
-                    tr = split.train_df.drop(columns=session.split_column)
-                    te = split.test_df.drop(columns=session.split_column)
+                split = diagnostic_holdout()
+                tr, te = fit_evaluation_remediation(
+                    split.train_df, split.test_df, target_col, evaluation_decisions(target_col),
+                    split_column=session.split_column if split_mode != "random" else None,
+                )
 
                 if tr is not None and te is not None and len(tr) >= 10 and len(te) >= 2 and tr[target_col].nunique() >= 2 and not (
                     tr[target_col].nunique() > 20 and pd.api.types.is_numeric_dtype(tr[target_col])
@@ -655,8 +655,11 @@ def get_module_page(module_id: str, request: Request):
                             feature_columns=prep.encoded_columns,
                             preprocessor=prep,
                         )
+            except ValueError:
+                split_error = "Error Analysis could not score the selected partitions and cleaning decisions."
             except Exception:
                 logger.exception("Error running error_analysis module")
+                split_error = "Error Analysis could not be completed."
                 error_profile = None
 
     elif module_id == "explainability" and df is not None:
