@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     consult_p = subparsers.add_parser("consult", help="Obtain AI Doctor clinical consultation and discharge summary")
     consult_p.add_argument("file", help="Path to CSV file")
     consult_p.add_argument("--target", default=None, help="Target feature name")
-    consult_p.add_argument("--provider", default="auto", choices=["auto", "gemini", "openai", "offline"], help="AI provider (default: auto)")
+    consult_p.add_argument("--provider", default="offline", choices=["auto", "gemini", "openai", "offline"], help="AI provider (default: offline)")
     consult_p.add_argument("--key", default=None, help="Optional API key override")
     consult_p.add_argument("--out", default=None, help="Optional output path to save markdown discharge summary")
     consult_p.add_argument("--json", action="store_true", help="Output raw consultation report in JSON format")
@@ -132,10 +132,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
     print("-" * 65)
     print("DOMAIN RISK MATRIX:")
     for ds in assessment.domain_summaries.values():
-        status_symbol = "✓" if ds.unresolved_issues == 0 else "✗"
+        status_symbol = "OK" if ds.unresolved_issues == 0 else "REVIEW"
         print(f"  [{status_symbol}] {ds.domain_name.upper():<20} Unresolved: {ds.unresolved_issues:<3}")
         for find in ds.findings[:2]:
-            print(f"      • {find}")
+            print(f"      - {find}")
 
     if assessment.blocker_reasons:
         print("\nCRITICAL TRAINING BLOCKERS:")
@@ -185,10 +185,10 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     print(f"Target:          {args.target}")
     print(f"Primary Metric:  {eval_res.primary_metric.upper()}")
     print("-" * 65)
-    print("TRAIN 5-FOLD CV SCORES (Mean ± Std):")
+    print("TRAIN CROSS-VALIDATION SCORES (Mean +/- Std):")
     for metric, mean_val in eval_res.train_cv_mean.items():
         std_val = eval_res.train_cv_std.get(metric, 0.0)
-        print(f"  {metric.upper():<16}: {mean_val:.4f} ± {std_val:.4f}")
+        print(f"  {metric.upper():<16}: {mean_val:.4f} +/- {std_val:.4f}")
 
     print("-" * 65)
     print("HONEST TEST SET PERFORMANCE (Untouched Partition):")
@@ -196,7 +196,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         print(f"  {metric.upper():<16}: {val:.4f}")
 
     if not eval_res.accuracy_reliable:
-        print("\n⚠️ WARNING: Class imbalance detected. Accuracy is deceptive; rely on Minority F1 and PR-AUC.")
+        print("\nWARNING: Class imbalance detected. Review minority-class performance alongside accuracy.")
 
     print("=" * 65)
     return 0
@@ -214,7 +214,7 @@ def cmd_check_leaks(args: argparse.Namespace) -> int:
     med_leaks = [i for i in leak_issues if i.severity == "medium"]
 
     if not leak_issues:
-        print("✓ Zero data leakage detected. Features are honest predictors.")
+        print("The leakage checks did not flag a feature.")
         print("=" * 65)
         return 0
 

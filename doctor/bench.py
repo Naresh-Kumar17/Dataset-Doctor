@@ -2764,6 +2764,8 @@ def run_mcp_gate() -> tuple[bool, dict]:
 
 
 def run_benchmark(target: str = "--all"):
+    import numpy as np
+
     print("=" * 65)
     print("DATASET DOCTOR: AUTOMATED TEST BENCH")
     print(f"Timestamp: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
@@ -3187,28 +3189,13 @@ def run_benchmark(target: str = "--all"):
                 "gate_details": gate_details,
             }
         else:
-            if mod.status == "not_built":
-                print(f"  Status: NOT BUILT (Scheduled for Phase {mod.phase})")
-                results[mod.id] = {
-                    "phase": mod.phase,
-                    "status": "not_built",
-                    "result": "SKIPPED",
-                }
-            elif mod.status == "gate_passed":
-                print("  RESULT: PASS")
-                results[mod.id] = {
-                    "phase": mod.phase,
-                    "status": "gate_passed",
-                    "result": "PASS",
-                }
-            elif mod.status == "gate_failed":
-                print("  RESULT: FAIL")
-                all_passed = False
-                results[mod.id] = {
-                    "phase": mod.phase,
-                    "status": "gate_failed",
-                    "result": "FAIL",
-                }
+            print("  RESULT: SKIPPED (no executable gate)")
+            all_passed = False
+            results[mod.id] = {
+                "phase": mod.phase,
+                "status": mod.status,
+                "result": "SKIPPED",
+            }
 
     with open(BENCH_RESULTS_FILE, "w", encoding="utf-8") as f:
         json.dump(
@@ -3218,7 +3205,7 @@ def run_benchmark(target: str = "--all"):
             },
             f,
             indent=2,
-            default=lambda o: bool(o) if type(o).__name__ in ("bool_", "bool") else (int(o) if isinstance(o, (int, np.integer)) else (float(o) if isinstance(o, (float, np.floating)) else str(o))),
+            default=lambda value: value.item() if isinstance(value, np.generic) else str(value),
         )
 
     print("\n" + "=" * 65)
