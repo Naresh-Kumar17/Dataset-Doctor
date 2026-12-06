@@ -5,7 +5,7 @@ Generates an audit-grade, vector PDF certificate with:
 - Circular / Stamped 0-100 Data Quality Score & Production Readiness Gate
 - 6-Domain Pathology Audit Matrix (Nulls, Duplicates, Types, Outliers, Imbalance, Leakage)
 - EU AI Act Article 10 Compliance Verification Checklist
-- AI Doctor's Signed Clinical Discharge Letter & Production Survival Forecast
+- AI Doctor's Signed Clinical Discharge Letter & Diagnostic Risk Assessment
 - 100% Offline Local Generation (Zero External APIs, Zero Cloud Leakage)
 """
 import hashlib

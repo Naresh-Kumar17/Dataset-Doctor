@@ -250,6 +250,8 @@ def get_profile_page(request: Request, locked: int = 0):
             "profile": session.profile,
             "target_column": session.target_column,
             "task_type": session.task_type,
+            "split_mode": session.split_mode,
+            "split_column": session.split_column,
             "target_locked": (locked == 1) or bool(session.target_column),
         }
     )
@@ -259,7 +261,9 @@ def get_profile_page(request: Request, locked: int = 0):
 def post_lock_target(
     request: Request,
     target_column: str = Form(...),
-    task_type: str = Form(...)
+    task_type: str = Form(...),
+    split_mode: str = Form("random"),
+    split_column: str = Form("")
 ):
     session_id = request.cookies.get("session_id")
     session = get_session(session_id)
@@ -274,6 +278,8 @@ def post_lock_target(
     if clean_target in ("__none__", "", "none") or clean_task == "unsupervised":
         session.target_column = None
         session.task_type = "unsupervised"
+        session.split_mode = "random"
+        session.split_column = None
         session.split = None
         return RedirectResponse(url="/profile?locked=1", status_code=303)
 
@@ -284,6 +290,12 @@ def post_lock_target(
     if clean_task not in ("classification", "regression"):
         clean_task = "classification"
 
+    if split_mode not in {"random", "group", "time"}:
+        return JSONResponse({"detail": "Unsupported split mode."}, status_code=422)
+    if split_mode != "random" and (split_column not in session.df or split_column == clean_target):
+        return JSONResponse({"detail": "Choose a split column other than the target."}, status_code=422)
+    session.split_mode = split_mode
+    session.split_column = split_column if split_mode != "random" else None
     session.target_column = clean_target
     session.task_type = clean_task
     session.split = None

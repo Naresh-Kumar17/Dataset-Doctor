@@ -118,16 +118,16 @@ class MultiModelExperiment:
             if set(y_tr_series.unique()).issubset({0, 1, 0.0, 1.0}):
                 y_train = y_tr_series.astype(int).values
                 valid_test_mask = y_te_series.isin({0, 1, 0.0, 1.0}).values
-                te_clean = te_clean.iloc[valid_test_mask]
-                y_test = te_clean[target_column].astype(int).values
+                if not valid_test_mask.all():
+                    raise ValueError("The test partition contains target classes absent from training.")
+                y_test = y_te_series.astype(int).values
             else:
                 le = LabelEncoder()
                 le.fit(y_tr_series.astype(str))
                 known_classes = set(le.classes_)
                 valid_test_mask = y_te_series.astype(str).isin(known_classes).values
-                te_clean = te_clean.iloc[valid_test_mask]
-                if len(te_clean) == 0:
-                    raise ValueError("No test rows with target labels present in training classes.")
+                if not valid_test_mask.all():
+                    raise ValueError("The test partition contains target classes absent from training.")
                 y_train = le.transform(y_tr_series.astype(str))
                 y_test = le.transform(te_clean[target_column].astype(str))
 
@@ -179,7 +179,75 @@ class MultiModelExperiment:
         test_df: pd.DataFrame,
         target_column: str,
         task_type: Optional[str] = None,
+        *,
+        group_column: Optional[str] = None,
+        time_column: Optional[str] = None,
     ) -> ExperimentComparison:
+        from doctor.split import SplitConfig, split_dataset
+
+        split_column = group_column or time_column
+        if split_column:
+            if (group_column and time_column) or split_column == target_column or any(
+                split_column not in frame for frame in (train_df, test_df)
+            ):
+                raise ValueError("Provide one non-target split column in both partitions.")
+            train_values, test_values = train_df[split_column], test_df[split_column]
+            if time_column:
+                train_values = pd.to_datetime(train_values, utc=True, errors="coerce")
+                test_values = pd.to_datetime(test_values, utc=True, errors="coerce")
+                overlaps = train_values.max() >= test_values.min()
+            else:
+                overlaps = not set(train_values).isdisjoint(test_values)
+            if train_values.isna().any() or test_values.isna().any() or overlaps:
+                raise ValueError("Final holdout violates the selected group or time boundary.")
+
+        # Select the model family before scoring the final evaluation partition.
+        labels = train_df[target_column].dropna() if target_column in train_df else pd.Series(dtype=float)
+        if task_type is not None and task_type.lower() not in {"classification", "regression"}:
+            raise ValueError("Unsupported task type. Choose classification or regression.")
+        resolved = task_type.lower() if task_type else (
+            "regression" if labels.nunique() > 20 and pd.api.types.is_numeric_dtype(labels)
+            else "classification"
+        )
+        winners = ("Insufficient validation data",) * 3
+        validation_rows = max(2, int(np.ceil(len(labels) * 0.2)))
+        can_rank = len(labels) - validation_rows >= 10
+        if resolved == "classification":
+            counts = labels.value_counts()
+            can_rank = (can_rank and len(counts) >= 2 and counts.min() >= 2
+                        and len(counts) <= min(validation_rows, len(labels) - validation_rows))
+        if can_rank:
+            config = SplitConfig(random_state=self.random_seed, group_column=group_column, time_column=time_column)
+            try:
+                inner = split_dataset(train_df, target_column, resolved, config=config)
+                fit = inner.train_df.drop(columns=split_column) if split_column else inner.train_df
+                validation = inner.test_df.drop(columns=split_column) if split_column else inner.test_df
+                selection = self._score_partition(fit, validation, target_column, resolved)
+            except ValueError:
+                if not split_column:
+                    raise
+                selection = None
+        else:
+            selection = None
+        if selection is not None:
+            if resolved == "regression":
+                winner = max(selection.results, key=lambda r: r.test_r2).model_name
+                winners = (winner, winner, winner)
+            else:
+                winners = (
+                    max(selection.results, key=lambda r: r.test_f1).model_name,
+                    max(selection.results, key=lambda r: r.test_pr_auc or 0.0).model_name,
+                    max(selection.results, key=lambda r: 0.6 * r.test_f1 + 0.4 * (r.test_pr_auc or 0.0)).model_name,
+                )
+
+        if split_column:
+            train_df = train_df.drop(columns=split_column)
+            test_df = test_df.drop(columns=split_column)
+        final = self._score_partition(train_df, test_df, target_column, resolved)
+        final.best_model_f1, final.best_model_pr_auc, final.best_overall_model = winners
+        return final
+
+    def _score_partition(self, train_df, test_df, target_column, task_type):
         X_train, y_train, X_test, y_test, feat_cols, n_classes, pos_label, resolved_task, prep = self._prepare_data(
             train_df, test_df, target_column, task_type=task_type
         )
@@ -225,12 +293,11 @@ class MultiModelExperiment:
                     test_mae=round(test_mae, 4),
                 ))
 
-            best_r2_name = max(results, key=lambda r: (r.test_r2 if r.test_r2 is not None else -1e9)).model_name
             return ExperimentComparison(
                 results=results,
-                best_model_f1=best_r2_name,
-                best_model_pr_auc=best_r2_name,
-                best_overall_model=best_r2_name,
+                best_model_f1="",
+                best_model_pr_auc="",
+                best_overall_model="",
                 has_accuracy_illusion=False,
                 feature_columns=feat_cols,
                 target_column=target_column,
@@ -312,15 +379,11 @@ class MultiModelExperiment:
                 fitted_model=model,
             ))
 
-        best_f1 = max(results, key=lambda r: r.test_f1).model_name
-        best_pr = max(results, key=lambda r: (r.test_pr_auc or 0.0)).model_name
-        best_overall = max(results, key=lambda r: (r.test_f1 * 0.6 + (r.test_pr_auc or 0.0) * 0.4)).model_name
-
         return ExperimentComparison(
             results=results,
-            best_model_f1=best_f1,
-            best_model_pr_auc=best_pr,
-            best_overall_model=best_overall,
+            best_model_f1="",
+            best_model_pr_auc="",
+            best_overall_model="",
             has_accuracy_illusion=any_illusion,
             feature_columns=feat_cols,
             target_column=target_column,

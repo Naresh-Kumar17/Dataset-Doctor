@@ -61,6 +61,8 @@ class DatasetDoctorMCPServer:
                             "type": "string",
                             "description": "Absolute or relative path to CSV dataset.",
                         },
+                        "group_column": {"type": "string", "description": "Optional entity column for grouped evaluation."},
+                        "time_column": {"type": "string", "description": "Optional timestamp column for chronological evaluation."},
                         "target_column": {
                             "type": "string",
                             "description": "Optional target feature name for classification or regression.",
@@ -148,7 +150,7 @@ class DatasetDoctorMCPServer:
             },
             {
                 "name": "doctor_export_reproduce",
-                "description": "Generates a complete experiment manifest and a 100% standalone, dependency-free Python reproduction script.",
+                "description": "Exports an experiment manifest and a Python script that replays cleaning without importing Dataset Doctor.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -167,7 +169,7 @@ class DatasetDoctorMCPServer:
                     "properties": {
                         "provider": {
                             "type": "string",
-                            "description": "Provider to use: 'auto', 'gemini', 'openai', or 'offline'. Default 'auto'.",
+                            "description": "Provider to use: 'auto', 'gemini', 'openai', or 'offline'. Default 'offline'.",
                             "enum": ["auto", "gemini", "openai", "offline"],
                         },
                     },
@@ -217,13 +219,17 @@ class DatasetDoctorMCPServer:
             return {"error": f"Dataset file does not exist: {file_path}"}
 
         target_column = args.get("target_column")
-        self.current_doctor = DatasetDoctor.from_csv(file_path, target=target_column)
-        self.file_path = str(path_obj.resolve())
-        self.target_column = target_column
-        self.pipeline = RemediationPipeline()
+        options = {key: args[key] for key in ("group_column", "time_column") if key in args}
+        if any(not isinstance(value, str) or not value.strip() for value in options.values()):
+            return {"error": "Split column names must be nonempty strings."}
+        doctor = DatasetDoctor.from_csv(file_path, target=target_column)
+        train, test = doctor.split(**options)
 
-        # Split and lock test partition immediately if target available
-        self.train_df, self.test_df = self.current_doctor.split(test_size=0.2, random_state=42)
+        self.current_doctor = doctor
+        self.file_path = str(path_obj.resolve())
+        self.target_column = doctor.target
+        self.pipeline = RemediationPipeline()
+        self.train_df, self.test_df = train, test
         self.clean_train_df = self.train_df.copy()
         self.clean_test_df = self.test_df.copy()
         self.initial_test_hash = compute_dataframe_hash(self.test_df)
@@ -421,8 +427,12 @@ class DatasetDoctorMCPServer:
         issue_id = args.get("issue_id", "")
         method = args.get("method", "")
         column = args.get("column")
-        params = args.get("params", {})
+        params = dict(args.get("params") or {})
         apply_to_test = bool(args.get("apply_to_test", False))
+        if issue_id.startswith("null") and method in {"knn", "iterative"}:
+            params["target_column"] = self.target_column
+        if column == self.target_column and not issue_id.startswith("imbalance"):
+            raise AgentSafetyViolation("Remediation cannot transform the locked evaluation target.")
 
         # AGENT SAFETY CONTRACT ENFORCEMENT
         # 1. Reject any attempt to drop, resample, or mutate test rows
@@ -449,39 +459,34 @@ class DatasetDoctorMCPServer:
         train_before_shape = (len(self.clean_train_df), len(self.clean_train_df.columns))
         test_before_shape = (len(self.clean_test_df), len(self.clean_test_df.columns))
 
-        # Record and fit on train partition
-        self.pipeline.record_decision(decision, train_df=self.train_df)
-
-        # Transform train
-        new_clean_train = self.pipeline.transform(self.train_df, is_test=False)
-
-        # Transform test
-        new_clean_test = self.pipeline.transform(self.test_df, is_test=True)
+        candidate = RemediationPipeline()
+        candidate.steps = self.pipeline.steps.copy()
+        candidate.decisions = self.pipeline.decisions.copy()
+        candidate.record_decision(decision, train_df=self.train_df)
+        new_clean_train = candidate.transform(self.train_df, is_test=False)
+        new_clean_test = candidate.transform(self.test_df, is_test=True)
 
         # 3. VERIFY TEST SET IMMUTABILITY INVARIANT
         if len(new_clean_test) != len(self.test_df):
-            # Rollback pipeline step
-            self.pipeline.steps.pop()
-            self.pipeline.decisions.pop()
             raise AgentSafetyViolation(
                 f"INVARIANT VIOLATION: Transformation '{method}' altered test set row count "
                 f"from {len(self.test_df)} to {len(new_clean_test)}. Transformation rolled back."
             )
 
-        if set(new_clean_test.index) != self.initial_test_indices:
-            self.pipeline.steps.pop()
-            self.pipeline.decisions.pop()
+        if not new_clean_test.index.equals(self.test_df.index):
             raise AgentSafetyViolation(
                 "INVARIANT VIOLATION: Transformation altered test row identity or indices. Transformation rolled back."
             )
 
         if compute_dataframe_hash(self.test_df) != self.initial_test_hash:
-            self.pipeline.steps.pop()
-            self.pipeline.decisions.pop()
             raise AgentSafetyViolation(
                 "INVARIANT VIOLATION: Raw locked test partition hash changed unexpectedly. Transformation rolled back."
             )
 
+        if not new_clean_test[self.target_column].equals(self.test_df[self.target_column]):
+            raise AgentSafetyViolation("Remediation changed the locked evaluation target.")
+
+        self.pipeline = candidate
         self.clean_train_df = new_clean_train
         self.clean_test_df = new_clean_test
 
@@ -503,15 +508,14 @@ class DatasetDoctorMCPServer:
 
         from doctor.evaluate import evaluate_model
         fast_mode = bool(args.get("fast_mode", True))
-        eval_train = self.clean_train_df if self.clean_train_df is not None else self.train_df
-        eval_test = self.clean_test_df if self.clean_test_df is not None else self.test_df
         task_type = self.current_doctor.task_type or "classification"
+        config = self.current_doctor.split_config
         eval_res = evaluate_model(
-            eval_train,
-            eval_test,
-            target=self.target_column,
-            task_type=task_type,
+            self.train_df, self.test_df, target=self.target_column, task_type=task_type,
             fast=fast_mode,
+            group_column=config.group_column if config else None,
+            time_column=config.time_column if config else None,
+            remediation_decisions=self.pipeline.decisions,
         )
         self.current_doctor.last_eval_result = eval_res
         model_name = "RandomForestRegressor" if task_type == "regression" else "RandomForestClassifier"
@@ -577,7 +581,7 @@ class DatasetDoctorMCPServer:
     def _tool_ai_consultation(self, args: Dict[str, Any]) -> Dict[str, Any]:
         if not self.current_doctor:
             return {"error": "No active dataset session. Call doctor_load_dataset first."}
-        provider = args.get("provider", "auto")
+        provider = args.get("provider", "offline")
         report = self.current_doctor.ai_consult(provider=provider)
         return {
             "status": "success",

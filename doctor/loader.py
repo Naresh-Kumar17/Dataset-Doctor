@@ -3,6 +3,7 @@ Robust CSV loader for Dataset Doctor.
 Handles encoding detection, 50MB file size limits, keep_default_na=False,
 and returns clear, user-friendly errors on invalid or malformed files.
 """
+import csv
 from dataclasses import dataclass
 from io import BytesIO, StringIO
 import os
@@ -101,25 +102,33 @@ def load_csv(
     """
     if config is not None:
         max_size = config.max_file_size_mb * 1024 * 1024
+    if max_size < 0:
+        raise ValueError("max_size must be nonnegative")
     # Normalize to bytes
     if isinstance(file_input, bytes):
         raw_bytes = file_input
     elif hasattr(file_input, "read"):
-        raw_bytes = file_input.read()
+        raw_bytes = file_input.read(min(1024 * 1024, max_size + 1))
+        while raw_bytes and len(raw_bytes) <= max_size:
+            chunk = file_input.read(min(1024 * 1024, max_size + 1 - len(raw_bytes)))
+            if not chunk:
+                break
+            if isinstance(raw_bytes, bytes):
+                raw_bytes = bytearray(raw_bytes)
+            raw_bytes.extend(chunk)
     elif isinstance(file_input, str):
         # Could be path or text
         with open(file_input, "rb") as f:
-            raw_bytes = f.read()
+            raw_bytes = f.read(max_size + 1)
     else:
         raise LoaderError(f"Unsupported input type: {type(file_input)}")
 
     # 1. Size check
     size_bytes = len(raw_bytes)
     if size_bytes > max_size:
-        size_mb = size_bytes / (1024 * 1024)
         max_mb = max_size / (1024 * 1024)
         raise FileTooLargeError(
-            f"File '{filename}' ({size_mb:.1f} MB) exceeds the maximum allowed size of {max_mb:.0f} MB."
+            f"File '{filename}' exceeds the maximum allowed size of {max_mb:.0f} MB."
         )
 
     # 2. Empty check
@@ -156,23 +165,13 @@ def load_csv(
         delimiter = ","
         # If only 1 column was read, check if lines contain semicolons or tabs
         if len(df.columns) == 1:
-            first_line = text_content.strip().splitlines()[0]
-            if ";" in first_line and first_line.count(";") > 1:
-                df = pd.read_csv(
-                    StringIO(text_content),
-                    sep=";",
-                    keep_default_na=False,
-                    on_bad_lines="error"
-                )
-                delimiter = ";"
-            elif "\t" in first_line and first_line.count("\t") > 1:
-                df = pd.read_csv(
-                    StringIO(text_content),
-                    sep="\t",
-                    keep_default_na=False,
-                    on_bad_lines="error"
-                )
-                delimiter = "\t"
+            for candidate in (";", "\t"):
+                header = next(csv.reader(StringIO(text_content.lstrip()), delimiter=candidate))
+                if len(header) > 1:
+                    df = pd.read_csv(StringIO(text_content), sep=candidate,
+                                     keep_default_na=False, on_bad_lines="error")
+                    delimiter = candidate
+                    break
     except pd.errors.EmptyDataError:
         raise EmptyFileError(f"File '{filename}' contains no parseable data.")
     except Exception as e:

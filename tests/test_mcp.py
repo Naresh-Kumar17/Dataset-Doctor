@@ -211,3 +211,36 @@ def test_mcp_ai_consultation(clean_control_csv):
     assert "patient_status" in content_data
     assert "discharge_letter" in content_data
     assert "prescriptions" in content_data
+
+
+def test_mcp_grouped_baseline(tmp_path):
+    dataset = tmp_path / "grouped.csv"
+    dataset.write_text("entity,feature,target\n" + "".join(
+        f"{row // 6},{row % 5},{row % 2}\n" for row in range(72)
+    ))
+    server = DatasetDoctorMCPServer()
+    loaded = server._tool_load_dataset({
+        "file_path": str(dataset), "target_column": "target", "group_column": "entity"
+    })
+    assert loaded["status"] == "dataset_loaded"
+    assert set(server.train_df.entity).isdisjoint(server.test_df.entity)
+    assert "f1" in server._tool_evaluate_baseline({})["test_scores"]
+
+
+def test_failed_fit_leaves_mcp_pipeline_and_data_unchanged(clean_control_csv):
+    import pandas as pd
+
+    server = DatasetDoctorMCPServer()
+    loaded = server.call_tool("doctor_load_dataset", {
+        "file_path": clean_control_csv, "target_column": "target",
+    })
+    assert loaded["status"] == "dataset_loaded"
+    train_before = server.clean_train_df.copy()
+    test_before = server.clean_test_df.copy()
+    failed = server.call_tool("doctor_apply_remediation", {
+        "issue_id": "imbalance", "method": "smote", "column": "target",
+    })
+    assert "non-numeric" in failed["error"]
+    assert server.pipeline.steps == server.pipeline.decisions == []
+    pd.testing.assert_frame_equal(server.clean_train_df, train_before)
+    pd.testing.assert_frame_equal(server.clean_test_df, test_before)

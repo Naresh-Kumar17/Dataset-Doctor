@@ -19,13 +19,16 @@ def export_standalone_script(
     target_column: Optional[str] = "target",
 ) -> str:
     """
-    Generates a production-ready, 100% standalone reproduce.py script.
-    Executes in pure Python with only pandas, numpy, and scikit-learn.
+    Generates a standalone script for replaying cleaning on an input CSV.
     """
     raw_csv_path_clean = str(raw_csv_path).replace("\\", "/")
     train_csv_out_clean = str(train_csv_out).replace("\\", "/")
     test_csv_out_clean = str(test_csv_out).replace("\\", "/")
-    pipeline_code = pipeline.export_reproduce_code() if hasattr(pipeline, "export_reproduce_code") else ""
+    if pipeline is None:
+        from doctor.pipeline import RemediationPipeline
+
+        pipeline = RemediationPipeline()
+    pipeline_code = pipeline.export_reproduce_code().split('\nif __name__ == "__main__":', 1)[0]
 
     manifest_metadata = ""
     if manifest:
@@ -36,7 +39,7 @@ def export_standalone_script(
 # Raw Dataset SHA-256: {manifest.raw_dataset_hash}
 # Clean Train SHA-256: {manifest.clean_train_hash}
 # Clean Test SHA-256:  {manifest.clean_test_hash}
-# Target Column:       {manifest.split_provenance.target_column}
+# Target Column:       {manifest.split_provenance.target_column!r}
 # Train Rows:          {manifest.split_provenance.train_rows}
 # Test Rows:           {manifest.split_provenance.test_rows}
 # =====================================================================
@@ -44,15 +47,13 @@ def export_standalone_script(
 
     script = f'''"""
 Standalone Dataset Doctor Reproduction Script.
-Auto-generated for bit-for-bit deterministic reproducibility.
+Generated from the recorded cleaning configuration.
 Zero external doctor package dependencies required.
 """
 import sys
 import hashlib
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, f1_score
 
 {manifest_metadata}
 
@@ -66,7 +67,7 @@ def compute_sha256(df: pd.DataFrame) -> str:
 
 def main():
     print("Dataset Doctor: Executing Standalone Reproduction...")
-    raw_path = "{raw_csv_path_clean}"
+    raw_path = {raw_csv_path_clean!r}
     
     try:
         raw_df = pd.read_csv(raw_path, keep_default_na=False)
@@ -81,8 +82,8 @@ def main():
     print(f"Transformed dataset: {{len(clean_df)}} rows x {{len(clean_df.columns)}} columns")
 
     # Save clean dataset
-    clean_df.to_csv("{train_csv_out_clean}", index=False)
-    print("Clean dataset saved successfully to {train_csv_out_clean}")
+    clean_df.to_csv({train_csv_out_clean!r}, index=False)
+    print("Clean dataset saved successfully to", {train_csv_out_clean!r})
     print(f"Clean DataFrame SHA-256: {{compute_sha256(clean_df)}}")
 
 

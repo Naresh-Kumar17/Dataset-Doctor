@@ -70,6 +70,9 @@ class ModelExplainer:
         model: Optional[Any] = None,
         val_df: Optional[pd.DataFrame] = None,
         scoring_metric: str = "balanced_accuracy",
+        *,
+        group_column: Optional[str] = None,
+        time_column: Optional[str] = None,
     ) -> AttributionProfile:
         """
         Computes native and permutation feature attribution on validation fold.
@@ -82,6 +85,22 @@ class ModelExplainer:
         clean_train = train_df.dropna(subset=[target_column])
         if len(clean_train) < 10 or clean_train.shape[1] < 2:
             raise ValueError("Insufficient non-null target rows or feature columns for explainability.")
+
+        split_column = group_column or time_column
+        if split_column:
+            from doctor.split import SplitConfig, split_dataset
+
+            if val_df is not None:
+                raise ValueError("Structured attribution creates its own validation partition.")
+            split = split_dataset(
+                clean_train, target_column,
+                config=SplitConfig(test_size=0.25, random_state=self.random_state,
+                                   group_column=group_column, time_column=time_column),
+            )
+            clean_train = split.train_df.drop(columns=split_column)
+            val_df = split.test_df.drop(columns=split_column)
+            if clean_train.shape[1] < 2:
+                raise ValueError("No features remain after excluding the split column.")
 
         # 1. Carve validation partition strictly from train_df if val_df is not provided
         if val_df is None:

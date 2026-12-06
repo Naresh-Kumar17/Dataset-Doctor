@@ -82,8 +82,21 @@ def test_cli_evaluate(clean_csv, capsys):
     assert ret == 0
     captured = capsys.readouterr()
     assert "MODEL EVALUATION" in captured.out
-    assert "TRAIN 5-FOLD CV SCORES" in captured.out
+    assert "TRAIN CROSS-VALIDATION SCORES" in captured.out
     assert "HONEST TEST SET PERFORMANCE" in captured.out
+
+
+def test_cli_audit_with_windows_legacy_output_encoding(clean_csv):
+    import os
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-m", "doctor.cli", "audit", clean_csv, "--target", "target"],
+        env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+        capture_output=True, encoding="cp1252", check=True,
+    )
+    assert "TRAINING_READY" in result.stdout
 
 
 def test_cli_consult(clean_csv, capsys, tmp_path):

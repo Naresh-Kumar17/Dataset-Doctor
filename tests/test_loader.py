@@ -84,3 +84,37 @@ def test_keep_default_na_preserves_valid_tokens():
     df, _ = load_csv(csv_bytes, filename="countries.csv")
     assert df["country_code"].iloc[0] == "NA"
     assert not pd.isna(df["country_code"].iloc[0])
+
+
+@pytest.mark.parametrize("separator", [";", "\t"])
+def test_two_column_delimited_input(separator):
+    frame, meta = load_csv(f"a{separator}b\n1{separator}2\n".encode())
+    assert frame.columns.tolist() == ["a", "b"]
+    assert meta["delimiter"] == separator
+
+
+def test_quoted_single_column_header():
+    frame, meta = load_csv(b'"one;name"\n"value"\n')
+    assert frame.columns.tolist() == ["one;name"]
+    assert meta["delimiter"] == ","
+
+
+def test_rejection_bounds_stream_consumption():
+    from io import BytesIO
+
+    stream = BytesIO(b"a" * 1000)
+    with pytest.raises(FileTooLargeError):
+        load_csv(stream, max_size=10)
+    assert stream.tell() == 11
+def test_short_binary_stream_reads_preserve_csv():
+    from io import BytesIO
+
+    class ShortStream(BytesIO):
+        def read(self, size=-1):
+            return super().read(min(size, 3))
+
+    raw = b"a,b\n12,34\n56,78\n"
+    stream = ShortStream(raw)
+    frame, metadata = load_csv(stream, max_size=len(raw))
+    assert frame.to_dict("list") == {"a": [12, 56], "b": [34, 78]}
+    assert metadata["size_bytes"] == len(raw)

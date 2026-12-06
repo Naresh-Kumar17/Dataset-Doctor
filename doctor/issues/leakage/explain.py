@@ -17,13 +17,18 @@ def explain_leakage_issue(issue: Issue) -> str:
 
     corr_text = f" (correlation: {corr:.3f})" if corr is not None else ""
 
+    if issue.certainty == "possible" and corr is not None and subtype != "nonlinear_proxy":
+        return (
+            f"Feature {col!r} is associated with {target!r}{corr_text}. "
+            "Check its source and timestamp. Exclude it if it depends on the outcome "
+            "or becomes available after prediction time."
+        )
+
     if subtype == "target_copy":
         return (
             f"**Critical Target Leak in '{col}':**\n"
-            f"This column is an exact duplicate of target '{target}'. "
-            f"Any machine learning algorithm will assign 100% feature importance to it, "
-            f"scoring flawless accuracy in testing that completely collapses to random guessing in deployment.\n\n"
-            f"**Remediation:** Drop '{col}' from the feature set before model training."
+            f"This column exactly matches target '{target}' in the observed rows. "
+            "Exclude it from training unless its independent source and prediction-time availability are verified."
         )
     elif subtype == "target_inverted":
         return (
@@ -60,18 +65,19 @@ def explain_leakage_issue(issue: Issue) -> str:
             f"**Non-Linear Target Proxy in '{col}'{metrics_str}:**\n"
             f"Linear correlation alone missed this relationship, but non-linear mutual information and single-feature "
             f"decision tree probes show '{col}' strongly predicts '{target}' on its own. "
-            f"This often occurs with folded/squared post-event quantities or rule-derived status codes.\n\n"
-            f"**Remediation:** Drop '{col}' unless verified to be available strictly before prediction time."
+            f"Check the source of '{col}' and whether it is available at prediction time."
         )
     elif subtype == "categorical_proxy":
         u_val = ev.get("theils_u")
         cv_s = ev.get("cv_score")
-        u_str = f" (Theil's U: {u_val:.2f}, CV: {cv_s:.1%})" if (u_val is not None and cv_s is not None) else ""
+        if u_val is not None and cv_s is not None:
+            metrics = f" (Theil's U: {u_val:.2f}, CV balanced accuracy: {cv_s:.1%})"
+        else:
+            metrics = f" (CV R²: {cv_s:.3f})" if cv_s is not None else ""
         return (
-            f"**Categorical Post-Event Proxy in '{col}'{u_str}:**\n"
-            f"Category values in '{col}' nearly uniquely determine the target '{target}'. "
-            f"Fields such as disposition codes, payout tiers, or closure reasons are filled after outcomes occur.\n\n"
-            f"**Remediation:** Drop '{col}' before model training."
+            f"**Categorical Target Proxy in '{col}'{metrics}:**\n"
+            f"Category values in '{col}' predict '{target}' in this sample. "
+            "Check the feature source and whether the categories are available at prediction time."
         )
     elif subtype == "group_leak_risk":
         n_ent = ev.get("entity_count", "multiple")

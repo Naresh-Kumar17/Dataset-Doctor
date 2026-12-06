@@ -154,3 +154,16 @@ def test_fixer_normalizes_string_tokens_and_sentinels(fixer):
     issues = detector.detect(df_step2, ctx=DetectionContext(target_column=None, task_type="unsupervised"))
     assert len(issues) == 0
 
+def test_interpolation_held_out_is_independent_and_export_matches():
+    from doctor.pipeline import RemediationPipeline
+
+    pipeline = RemediationPipeline()
+    train = pd.DataFrame({"x": [10.0, 20.0, 30.0]})
+    pipeline.record_decision(Decision("nulls", "x", "ffill_interpolate", {}, "user"), train)
+    held_out = pd.DataFrame({"x": [float("nan"), 999.0]})
+    expected = pd.DataFrame({"x": [20.0, 999.0]})
+    scope = {}
+    exec(pipeline.export_reproduce_code(), scope)
+    pd.testing.assert_frame_equal(pipeline.transform(held_out, is_test=True), expected)
+    pd.testing.assert_frame_equal(scope["clean_dataset"](held_out, is_test=True), expected)
+

@@ -100,6 +100,19 @@
         </div>
 
         <div>
+          <label for="split_mode">Holdout strategy</label>
+          <select id="split_mode" name="split_mode">
+            <option value="random" {% if split_mode == 'random' %}selected{% endif %}>Random</option>
+            <option value="group" {% if split_mode == 'group' %}selected{% endif %}>Grouped</option>
+            <option value="time" {% if split_mode == 'time' %}selected{% endif %}>Chronological</option>
+          </select>
+          <label for="split_column">Group or timestamp column</label>
+          <select id="split_column" name="split_column">
+            <option value="">Select a column</option>
+            {% for col in profile.columns %}
+              <option value="{{ col.name }}" {% if col.name == split_column %}selected{% endif %}>{{ col.name }}</option>
+            {% endfor %}
+          </select>
           <button type="submit" class="btn">LOCK TARGET</button>
         </div>
       </div>

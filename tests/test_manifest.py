@@ -121,3 +121,20 @@ def test_standalone_script_export(clean_control_csv, tmp_path):
 
     pd.testing.assert_frame_equal(reproduced_df, expected_clean_df)
 
+
+
+def test_export_accepts_quoted_paths():
+    script = export_standalone_script(None, raw_csv_path='input "data".csv',
+                                      train_csv_out='output "data".csv')
+    compile(script, "reproduce.py", "exec")
+
+
+def test_script_main_reads_configured_input_and_writes_only_configured_output(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "input's data.csv"
+    output = tmp_path / "output's data.csv"
+    source.write_text("feature,target\n1,0\n2,1\n", encoding="utf-8")
+    script = export_standalone_script(None, raw_csv_path=str(source), train_csv_out=str(output))
+    exec(compile(script, "reproduce.py", "exec"), {"__name__": "__main__"})
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted([source.name, output.name])
+    pd.testing.assert_frame_equal(pd.read_csv(source), pd.read_csv(output))

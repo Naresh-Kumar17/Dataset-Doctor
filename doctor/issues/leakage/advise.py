@@ -87,7 +87,7 @@ class LeakageAdvisor(Advisor):
             options = [
                 Option(
                     id="drop_column",
-                    label=f"Drop Column '{col}' (Leak-Free)",
+                    label=f"Drop Column '{col}'",
                     params={"column": col},
                     explanation=(
                         f"Permanently removes '{col}' from training and evaluation features. "
@@ -110,6 +110,10 @@ class LeakageAdvisor(Advisor):
                 f"Dropping it prevents catastrophic generalization failure in production."
             )
             confidence = "clear"
+
+        if issue.certainty == "possible" and recommended == "drop_column":
+            confidence = "close call"
+            reason = f"Check when {col!r} becomes available. Drop it if it depends on the outcome."
 
         return Recommendation(
             issue=issue,

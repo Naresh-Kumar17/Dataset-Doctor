@@ -97,19 +97,7 @@ def sanitize_text_input(val: str, max_length: int = 200) -> str:
 
 
 def get_client_ip(request: Any) -> str:
-    """
-    Extracts the client IP address safely to mitigate rate-limit spoofing.
-    When behind a trusted reverse proxy (e.g. Render, Railway, Nginx), the proxy
-    appends the connecting IP to the end of the X-Forwarded-For list.
-    We inspect the rightmost entry to avoid trusting client-prepended spoofed IPs.
-    """
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
-        if parts:
-            clean_ip = re.sub(r"[^\w\.\:]", "", parts[-1])
-            if clean_ip:
-                return clean_ip
+    """Use the ASGI peer address after any configured trusted-proxy handling."""
     return request.client.host if (request.client and request.client.host) else "unknown"
 
 

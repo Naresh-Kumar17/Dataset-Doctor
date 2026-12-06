@@ -139,12 +139,19 @@ def profile_dataframe(df: pd.DataFrame) -> Dict[str, Any]:
             suggested_target = lower_cols[cand]
             break
 
-    # If no obvious name match, check the last column
+    # If no obvious name match, scan backwards skipping utility indicator and ID columns
     if not suggested_target and len(df.columns) > 1:
-        last_col = df.columns[-1]
-        last_unique = df[last_col].nunique()
-        if last_unique >= 2 and last_unique <= 50:
-            suggested_target = last_col
+        for cand_col in reversed(df.columns):
+            cand_low = str(cand_col).lower()
+            if (
+                cand_low == "id"
+                or cand_low.endswith(("_id", "-id", "_was_missing", "_indicator"))
+            ):
+                continue
+            cand_unique = df[cand_col].nunique()
+            if 2 <= cand_unique <= 50:
+                suggested_target = cand_col
+                break
 
     # Suggest task type based on suggested target
     suggested_task_type = "classification"

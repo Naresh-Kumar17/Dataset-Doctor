@@ -407,3 +407,11 @@
 - Real-world benchmark validation on Accident, Weather, and Kaggle datasets.
 - 50 MB dataset audit completes in under 2 minutes.
 
+
+### Local audit verification, 2026-12-05
+
+The benchmark runner completed 19 gates on a temporary source and fixture copy. See [benchmark evidence](audit/BENCHMARK_REPORT.md) and the [test report](audit/TEST_REPORT.md) for run scope, baseline and release limitations.
+
+### Independent gate verification, 2026-12-06
+
+All 19 gates passed in the pinned Windows environment. The serial multi-model gate took 1.171 s against the 4.0 s budget. The full coverage run passed 279 tests and measured 71% statement coverage. See the [independent review](audit/INDEPENDENT_REVIEW.md) for benchmark methods and release limitations.

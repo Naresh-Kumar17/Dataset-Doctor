@@ -50,3 +50,19 @@ def test_get_specific_module():
     imb_mod = get_module("imbalance")
     assert imb_mod is not None
     assert imb_mod.phase == 9
+
+
+def test_bench_does_not_credit_a_stale_pass_for_an_unimplemented_gate(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import numpy as np
+    from doctor import bench
+
+    old_result = SimpleNamespace(id="missing_gate", name="Missing gate", phase=np.int64(999), status="gate_passed")
+    summary = tmp_path / "bench.json"
+    monkeypatch.setattr(bench, "get_all_modules", lambda: [old_result])
+    monkeypatch.setattr(bench, "BENCH_RESULTS_FILE", summary)
+    assert bench.run_benchmark() is False
+    result = json.loads(summary.read_text(encoding="utf-8"))["results"]["missing_gate"]
+    assert result["result"] == "SKIPPED"
+    assert result["phase"] == 999

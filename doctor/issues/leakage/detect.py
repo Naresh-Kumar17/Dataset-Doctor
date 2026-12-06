@@ -18,7 +18,7 @@ from sklearn.feature_selection import mutual_info_classif
 from sklearn.metrics import balanced_accuracy_score, r2_score
 from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
-from doctor.base import CertaintyLevel, DetectionContext, Detector, Issue, SeverityLevel
+from doctor.base import DetectionContext, Detector, Issue, SeverityLevel
 
 ENTITY_GROUP_PATTERN = re.compile(
     r"(?:^|_)(?:user|customer|patient|client|account|member|student|employee|device|session|household|merchant|vendor|doctor|hospital|group|entity)_?id$"
@@ -188,8 +188,8 @@ class LeakageDetector(Detector):
                         certainty="certain",
                         title=f"Direct Target Clone in '{col}' (100% Identical)",
                         description=(
-                            f"Column '{col}' is an identical copy of target '{target_col}'. "
-                            f"Training with this column fabricates 100% accuracy in notebooks but completely fails in production."
+                            f"Column '{col}' matches target '{target_col}' in this dataset. "
+                            "Check its source and availability at prediction time."
                         ),
                         evidence={
                             "kind": "leakage",
@@ -246,11 +246,11 @@ class LeakageDetector(Detector):
                                     module_id="leakage",
                                     column=col,
                                     severity="high",
-                                    certainty="certain",
-                                    title=f"Target Scalar Derivative in '{col}' (|r| = {abs_r:.4f})",
+                                    certainty="possible",
+                                    title=f"Possible Target Proxy in '{col}' (|r| = {abs_r:.4f})",
                                     description=(
                                         f"Column '{col}' has a near-perfect linear correlation of {r:.4f} with '{target_col}'. "
-                                        f"This indicates mathematical derivation from the target."
+                                        f"Check whether this feature was recorded before the target became known."
                                     ),
                                     evidence={
                                         "kind": "leakage",
@@ -273,20 +273,20 @@ class LeakageDetector(Detector):
                             )
                             subtype = "index_leak" if is_seq else "perfect_predictor"
                             title = (
-                                f"Row Index / Sequence Leak in '{col}' (|r| = {abs_r:.3f})"
+                                f"Possible Row Index / Sequence Leak in '{col}' (|r| = {abs_r:.3f})"
                                 if is_seq
-                                else f"Critical Predictor Leak in '{col}' (|r| = {abs_r:.3f})"
+                                else f"Possible Predictor Leak in '{col}' (|r| = {abs_r:.3f})"
                             )
                             issues.append(
                                 Issue(
                                     module_id="leakage",
                                     column=col,
                                     severity="high",
-                                    certainty="certain",
+                                    certainty="possible",
                                     title=title,
                                     description=(
                                         f"Column '{col}' exhibits an extreme correlation of {r:.3f} with '{target_col}'. "
-                                        f"Features with correlation above 0.95 almost invariably represent post-event artifacts or ID leakage."
+                                        f"Review feature provenance and availability at prediction time."
                                     ),
                                     evidence={
                                         "kind": "leakage",
@@ -386,17 +386,16 @@ class LeakageDetector(Detector):
             cv_bal_acc = _single_feature_cv_score(s_clean, y_clean, True, True, seed)
             if (nmi >= 0.72 and cv_bal_acc >= 0.90) or cv_bal_acc >= 0.96:
                 severity: SeverityLevel = "high" if (nmi >= 0.80 or cv_bal_acc >= 0.96) else "medium"
-                certainty: CertaintyLevel = "certain" if (nmi >= 0.85 or cv_bal_acc >= 0.97) else "possible"
                 return Issue(
                     module_id="leakage",
                     column=col,
                     severity=severity,
-                    certainty=certainty,
+                    certainty="possible",
                     title=f"Non-Linear Target Proxy in '{col}' (NMI = {nmi:.2f}, CV = {cv_bal_acc:.1%})",
                     description=(
                         f"Although linear Pearson r is {pearson_r:.2f}, '{col}' explains {nmi:.0%} of target "
                         f"entropy and achieves {cv_bal_acc:.1%} single-feature 3-fold CV balanced accuracy. "
-                        f"This strongly indicates non-linear post-event leakage."
+                        "Review feature provenance and prediction-time availability."
                     ),
                     evidence={
                         "kind": "leakage",
@@ -413,16 +412,15 @@ class LeakageDetector(Detector):
             cv_r2 = _single_feature_cv_score(s_clean, y_clean, False, True, seed)
             if cv_r2 >= 0.90:
                 severity = "high" if cv_r2 >= 0.95 else "medium"
-                certainty = "certain" if cv_r2 >= 0.95 else "possible"
                 return Issue(
                     module_id="leakage",
                     column=col,
                     severity=severity,
-                    certainty=certainty,
+                    certainty="possible",
                     title=f"Non-Linear Regression Proxy in '{col}' (CV R² = {cv_r2:.3f})",
                     description=(
                         f"A single-feature decision tree on '{col}' achieves 3-fold CV R² = {cv_r2:.3f} on '{target_col}' "
-                        f"(linear r = {pearson_r:.2f}), suggesting a non-linear target leak."
+                        f"(linear r = {pearson_r:.2f}). Review feature provenance and prediction-time availability."
                     ),
                     evidence={
                         "kind": "leakage",
@@ -467,10 +465,10 @@ class LeakageDetector(Detector):
                     module_id="leakage",
                     column=col,
                     severity="high" if is_critical else "medium",
-                    certainty="certain" if is_critical else "possible",
+                    certainty="possible",
                     title=f"Categorical Target Proxy in '{col}' (U(Y|X) = {u_yx:.2f}, CV = {cv_bal_acc:.1%})",
                     description=(
-                        f"Category labels in '{col}' deterministically encode target '{target_col}' "
+                        f"Category labels in '{col}' predict target '{target_col}' "
                         f"(Theil's U = {u_yx:.2f}, Cramer's V = {cramers_v:.2f}, CV = {cv_bal_acc:.1%})."
                     ),
                     evidence={
@@ -492,11 +490,11 @@ class LeakageDetector(Detector):
                     module_id="leakage",
                     column=col,
                     severity="high" if is_critical else "medium",
-                    certainty="certain" if is_critical else "possible",
+                    certainty="possible",
                     title=f"Categorical Regression Proxy in '{col}' (CV R² = {cv_r2:.3f})",
                     description=(
                         f"Category values in '{col}' explain {cv_r2:.1%} of target variance in 3-fold CV, "
-                        f"suggesting post-event categorical encoding of '{target_col}'."
+                        f"for '{target_col}'. Review when the feature was recorded."
                     ),
                     evidence={
                         "kind": "leakage",

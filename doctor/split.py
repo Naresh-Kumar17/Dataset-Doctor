@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
 
 @dataclass
@@ -22,6 +22,8 @@ class SplitConfig:
     test_size: float = 0.2
     random_state: int = 42
     stratify: bool = True
+    group_column: Optional[str] = None
+    time_column: Optional[str] = None
 
 
 @dataclass
@@ -124,7 +126,34 @@ def split_dataset(
     dist_train = None
     dist_test = None
     
-    if inferred_task == "classification":
+    group = config.group_column if config else None
+    time = config.time_column if config else None
+    if group and time:
+        raise ValueError("Choose either group or chronological splitting.")
+    if group or time:
+        column = group or time
+        if column not in clean_df or column == target or not 0 < test_size < 1:
+            raise ValueError("Provide a non-target split column and a test fraction between 0 and 1.")
+        values = clean_df[column]
+        if values.isna().any():
+            raise ValueError("Split column contains missing values.")
+        if group:
+            splitter = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=random_seed)
+            train_positions, test_positions = next(splitter.split(clean_df, groups=values))
+            train_df, test_df = clean_df.iloc[train_positions], clean_df.iloc[test_positions]
+        else:
+            times = pd.to_datetime(values, errors="coerce", utc=True)
+            if times.isna().any():
+                raise ValueError("Chronological splitting requires valid timestamps.")
+            cutoff = times.sort_values().iloc[-int(np.ceil(len(times) * test_size))]
+            train_df, test_df = clean_df[times < cutoff], clean_df[times >= cutoff]
+            if train_df.empty:
+                raise ValueError("The chronological cutoff leaves no training rows.")
+        if inferred_task == "classification":
+            minority_share = float(clean_df[target].value_counts(normalize=True).min())
+            dist_train = train_df[target].value_counts(normalize=True).round(4).to_dict()
+            dist_test = test_df[target].value_counts(normalize=True).round(4).to_dict()
+    elif inferred_task == "classification":
         class_counts = clean_df[target].value_counts()
         total_valid = len(clean_df)
         proportions = (class_counts / total_valid).to_dict()
@@ -207,7 +236,7 @@ if __name__ == "__main__":
         print(f"Test partition:  {split.test_shape[0]} rows ({split.test_shape[1]} cols) | Distribution: {split.class_distribution_test}")
         
         overlap_count = len(set(split.train_indices).intersection(set(split.test_indices)))
-        print(f"Partition isolation: {overlap_count} overlapping rows (100% leak-free)")
+        print(f"Partition isolation: {overlap_count} overlapping rows by index")
         print("=" * 65)
     else:
         print(f"Sample dataset not found at {sample_csv}")
