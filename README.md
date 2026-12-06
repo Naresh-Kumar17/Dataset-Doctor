@@ -22,7 +22,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-gray?style=for-the-badge)](LICENSE)
 
 <p align="center">
-  <b>Ingest raw tabular data. Diagnose silent data traps. Get an autonomous AI Doctor's second opinion. Benchmark candidate fixes with 5-fold CV strictly on train data. Guarantee genuine ML lift on an immutable, leak-free test partition.</b>
+  <b>Ingest raw tabular data. Diagnose silent data traps. Get an autonomous AI Doctor's second opinion. Benchmark candidate fixes with 5-fold CV strictly on train data. Compare held-out scores for the selected strategies.</b>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@
 | **Accuracy Illusion** | 95% nominal accuracy celebrated while minority recall is 0% | ⚠️ **Accuracy Guard**: Enforces Balanced Accuracy, F1, and PR-AUC on imbalanced targets |
 | **AI Reasoning** | Black-box heuristic rules without business or domain context | 🧠 **AI Doctor Second Opinion**: Semantic leakage reasoning via Gemini, OpenAI, or local offline |
 | **Agent Safety** | AI coding agents drop or snoop test rows during auto-cleaning | 🛡️ **MCP Safety Contract**: AI agents are physically blocked from mutating test partitions |
-| **Code Reproducibility** | Black-box pickle files you cannot inspect, verify, or audit | 💾 **Bit-for-Bit Provenance**: Standalone `reproduce.py` with SHA-256 experiment manifest |
+| **Code Reproducibility** | Black-box pickle files you cannot inspect, verify, or audit | 💾 **Dataset fingerprints**: Standalone `reproduce.py` with SHA-256 experiment manifest |
 
 ---
 
@@ -84,7 +84,7 @@ flowchart LR
    - The test partition is split and locked cryptographically before any transformations begin.
 2. **Step 2: Health Score & AI Second Opinion (`/module/quality_assessment`)**
    - 6-domain audit (Nulls, Duplicates, Types, Outliers, Imbalance, Leakage) aggregated into an evidence-weighted **Data Quality Score (0–100)** and Training Readiness Gate.
-   - Autonomous **AI Doctor Second Opinion** scans semantic feature names, forecasts production survival, and generates a formal **Physician's Discharge Summary Letter**.
+   - Autonomous **AI Doctor Second Opinion** scans semantic feature names, summarizes diagnostic risk, and generates a formal **Physician's Discharge Summary Letter**.
 3. **Step 3: Surgical Treatment Plan (`/module/pipeline`)**
    - Evidence-backed recommendations tested via 5-fold CV strictly on training data.
    - Interactive decision cards let you accept, override, or customize repairs.
@@ -104,7 +104,7 @@ Most data tools only compute statistics. Dataset Doctor features an autonomous *
 </div>
 
 * **Semantic Leakage Audit**: Algorithms only see numbers, but the AI Doctor understands business vocabulary. If a column is named `payout_amount` or `settlement_date` in an insurance claim dataset, the AI Doctor flags it as post-event leakage that cannot exist at quote time.
-* **Production Survival Forecast**: Computes a concrete survival estimate (e.g., *`POOR (<25%): High probability of post-deployment model collapse`*) based on leakage severity and train/test partition stability.
+* **Production risk indicator**: Reports a qualitative category based on quality score thresholds and critical blockers.
 * **Subgroup Fairness & Bias Diagnosis**: Dissects minority class prevalence and warns when superficial accuracy masks catastrophic failure on sensitive subgroups.
 * **Physician's Discharge Summary**: Generates a formal, clinical Markdown letter complete with clinical impressions, critical pathologies, and an ordered 5-step surgical prescription.
 * **Tri-Engine Flexibility**:
@@ -153,9 +153,9 @@ Most data tools only compute statistics. Dataset Doctor features an autonomous *
 </td>
 <td width="50%" valign="top">
 
-### 💾 4. Exact Bit-for-Bit Reproducibility
+### 💾 4. Reproducing and verifying a run
 * **Cryptographic Manifest**: Computes deterministic 64-character SHA-256 hashes of raw data, clean train, and clean test partitions.
-* **Standalone `reproduce.py`**: Exports a 100% self-contained, dependency-free Python script reproducing the exact cleaning sequence.
+* **Standalone `reproduce.py`**: Exports Python code requiring NumPy, pandas and scikit-learn. Compare fingerprints in the recorded environment.
 * **Audit Trail**: Every decision, override, and parameter is permanently logged in a sequential JSON manifest.
 * **Tamper Verification**: Built-in verification engine detects floating-point drift or data tampering down to the single cell.
 
@@ -364,3 +364,15 @@ All architectural specifications, security hardening guides, and developer docum
 ## 📄 License
 
 Distributed under the [MIT License](LICENSE). Built for honest, leak-free machine learning.
+
+### Reproducing the Windows audit
+
+On Windows x64 with CPython 3.14, install the audited versions in a virtual environment:
+
+```sh
+python -m pip install -r requirements.txt -c constraints-windows-py314.txt
+python -m pytest -q
+python -m tools.audit_benchmark
+```
+
+The original requirements-based installation remains available. The audit reports in [docs/audit](docs/audit/) describe the evaluation design, benchmark inputs, measured results, security findings and outstanding release conditions.

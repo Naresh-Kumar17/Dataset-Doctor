@@ -57,3 +57,11 @@
 - **Zero Test Snooping**: Model selection and hyperparameter exploration must use training-fold cross-validation. The final test set is evaluated only once per experiment to avoid turning the test set into an implicit training set.
 - **Non-Causal Explanation Disclosure**: Feature importance and permutation attribution indicate associative predictive power, never real-world causal mechanisms.
 
+
+### Audit decisions, 2026-12-05
+
+External AI consultation requires provider selection. High correlation requires provenance review before automatic removal. Deployment risk is a qualitative heuristic. See [scientific validation](audit/SCIENTIFIC_VALIDATION.md).
+
+### Independent review, 2026-12-06
+
+The random web baseline replays feature cleaning on the original partitions with fold-specific fitting. Nonlinear and categorical associations now require provenance review before automatic removal. See the [independent review](audit/INDEPENDENT_REVIEW.md) for the corrected evaluation boundaries and remaining release blockers.
