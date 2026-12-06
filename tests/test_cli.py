@@ -99,6 +99,30 @@ def test_cli_audit_with_windows_legacy_output_encoding(clean_csv):
     assert "TRAINING_READY" in result.stdout
 
 
+@pytest.mark.parametrize(("flag", "column", "expected"), [
+    ("--group-column", "entity", "Grouped by 'entity'"),
+    ("--time-column", "observed", "Chronological by 'observed'"),
+])
+def test_cli_structured_evaluation(tmp_path, capsys, flag, column, expected):
+    path = tmp_path / "structured.csv"
+    rows = ["entity,observed,feature,target"]
+    rows.extend(
+        f"{group},2026-01-{group + 1:02d},{label * 10 + sample},{label}"
+        for group in reversed(range(10))
+        for sample in range(3)
+        for label in range(2)
+    )
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    args = ["evaluate", str(path), "--target", "target", "--fast"]
+    assert main([*args, flag, column]) == 0
+    result = capsys.readouterr()
+    assert expected in result.out
+    assert "48 train, 12 test" in result.out
+    assert "F1              : 1.0000" in result.out
+    assert main([*args, flag, "target"]) == 1
+    assert "non-target split column" in capsys.readouterr().err
+
+
 def test_cli_consult(clean_csv, capsys, tmp_path):
     out_file = tmp_path / "discharge_summary.md"
     ret = main(["consult", clean_csv, "--target", "target", "--out", str(out_file)])

@@ -3,7 +3,7 @@ Dataset Doctor: Terminal Command-Line Interface (Phase 18).
 Commands:
 - doctor profile <csv_file> [--target <col>] [--json]
 - doctor audit <csv_file> --target <col> [--out <report.json>] [--strict]
-- doctor evaluate <csv_file> --target <col> [--test-size <float>] [--fast]
+- doctor evaluate <csv_file> --target <col> [--group-column <col> | --time-column <col>] [--test-size <float>] [--fast]
 - doctor check-leaks <csv_file> --target <col> [--strict]
 - doctor bench [--all | <module>]
 - doctor version
@@ -43,8 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
     eval_p = subparsers.add_parser("evaluate", help="Train baseline and evaluate on locked test partition")
     eval_p.add_argument("file", help="Path to CSV file")
     eval_p.add_argument("--target", required=True, help="Target feature name")
-    eval_p.add_argument("--test-size", type=float, default=0.2, help="Test set fraction (default 0.2)")
+    eval_p.add_argument("--test-size", type=float, default=0.2, help="Holdout fraction of rows or groups (default 0.2)")
     eval_p.add_argument("--fast", action="store_true", help="Fast evaluation mode")
+    split_mode = eval_p.add_mutually_exclusive_group()
+    split_mode.add_argument("--group-column", help="Keep rows from each entity together in each partition")
+    split_mode.add_argument("--time-column", help="Hold out the latest timestamps and keep tied timestamps together")
 
     # 4. check-leaks
     leak_p = subparsers.add_parser("check-leaks", help="Check for direct and proxy data leakage")
@@ -176,13 +179,28 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
     doc = DatasetDoctor.from_csv(args.file, target=args.target)
-    doc.split(test_size=args.test_size)
-    eval_res = doc.evaluate(fast_mode=args.fast)
+    try:
+        train, test = doc.split(
+            test_size=args.test_size, group_column=args.group_column, time_column=args.time_column,
+        )
+        eval_res = doc.evaluate(fast_mode=args.fast)
+    except ValueError as error:
+        print(f"Evaluation failed: {error}", file=sys.stderr)
+        return 1
+
+    if args.group_column is not None:
+        holdout = f"Grouped by {args.group_column!r}"
+    elif args.time_column is not None:
+        holdout = f"Chronological by {args.time_column!r}"
+    else:
+        holdout = "Random rows"
 
     print("=" * 65)
     print(f"DATASET DOCTOR: MODEL EVALUATION ({Path(args.file).name})")
     print("=" * 65)
     print(f"Target:          {args.target}")
+    print(f"Holdout:         {holdout}")
+    print(f"Partition rows:  {len(train)} train, {len(test)} test")
     print(f"Primary Metric:  {eval_res.primary_metric.upper()}")
     print("-" * 65)
     print("TRAIN CROSS-VALIDATION SCORES (Mean +/- Std):")
