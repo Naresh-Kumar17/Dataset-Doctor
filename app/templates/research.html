@@ -19,6 +19,7 @@
       <label>Target column <input name="target" autocomplete="off"></label>
       <label>Task <select name="task"><option value="classification">Classification</option><option value="regression">Regression</option></select></label>
       <label>Seed <input type="number" min="0" max="4294967295" name="seed" value="42"></label>
+      <label>Treatment selection <select name="selector"><option value="max_mean">Highest mean development score</option><option value="guarded">Guarded selection (experimental)</option></select></label>
       <label>Group column <input name="group" autocomplete="off"></label>
       <label>Timestamp column <input name="time" autocomplete="off"></label>
       <label>Exclude feature columns (comma separated) <input name="exclude" autocomplete="off"></label>

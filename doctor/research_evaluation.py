@@ -8,9 +8,10 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import balanced_accuracy_score, mean_absolute_error
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import OneHotEncoder
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from doctor.base import Decision, DetectionContext
 from doctor.evaluate import advisor_validation_folds
@@ -18,6 +19,7 @@ from doctor.issues.nulls.advise import NullAdvisor
 from doctor.issues.nulls.detect import NullDetector
 from doctor.pipeline import fit_evaluation_remediation
 from doctor.split import SplitConfig, split_dataset
+from doctor.treatment_selection import guarded_choice
 
 POLICIES = ("native", "conventional", "rule", "doctor")
 DEPTHS = (4, 8)
@@ -47,12 +49,19 @@ class ResearchConfig:
     time: str | None = None
     policies: tuple[str, ...] = POLICIES
     excluded_features: tuple[str, ...] = ()
+    selector: Literal["max_mean", "guarded"] = "max_mean"
+    estimator: Literal["forest", "linear"] = "forest"
 
     def split_config(self):
         return SplitConfig(random_state=self.seed, group_column=self.group, time_column=self.time)
 
     def to_dict(self):
-        return {**asdict(self), "policies": list(self.policies), "excluded_features": list(self.excluded_features)}
+        result = {**asdict(self), "policies": list(self.policies), "excluded_features": list(self.excluded_features)}
+        if self.selector == "max_mean":
+            del result["selector"]
+        if self.estimator == "forest":
+            del result["estimator"]
+        return result
 
     def model_exclusions(self):
         return list(dict.fromkeys([*self.excluded_features, *([self.group or self.time] if self.group or self.time else [])]))
@@ -67,8 +76,15 @@ def prepare_input(frame, config):
         raise ValueError("Seed must be an integer between 0 and 4294967295.")
     if config.group and config.time:
         raise ValueError("Choose one group or timestamp column.")
-    if not config.policies or len(set(config.policies)) != len(config.policies) or not set(config.policies) <= set(POLICIES):
+    policies = set(config.policies)
+    if not policies or len(policies) != len(config.policies) or not policies <= {*POLICIES, "fixed"}:
         raise ValueError("Choose one or more distinct supported research policies.")
+    if config.estimator not in {"forest", "linear"} or config.selector not in {"max_mean", "guarded"}:
+        raise ValueError("Choose a supported estimator and selection rule.")
+    if config.estimator == "linear" and "native" in policies:
+        raise ValueError("The linear estimator requires a missing-value treatment.")
+    if config.selector == "guarded" and not {"native", "conventional"} & policies:
+        raise ValueError("The guarded selector requires a native or conventional baseline.")
     if not 30 <= len(frame) <= MAX_ROWS or not 2 <= frame.shape[1] <= MAX_COLUMNS:
         raise ValueError(f"Research mode supports 30–{MAX_ROWS} rows and 2–{MAX_COLUMNS} columns.")
     if not frame.columns.is_unique or any(not isinstance(column, str) for column in frame.columns):
@@ -178,15 +194,24 @@ def fit_and_score(fit, validate, config, policy, depth, trace, *, phase):
     encoded_width = len(numbers) + int(cardinalities.sum())
     if max(len(x_fit), len(x_val)) * encoded_width > MAX_DENSE_CELLS:
         raise ValueError("The encoded matrix exceeds Research Mode's size limit. Remove high-cardinality features.")
-    numeric = SimpleImputer(strategy="median", keep_empty_features=True) if policy == "conventional" else "passthrough"
+    numeric = SimpleImputer(strategy="median", keep_empty_features=True) if policy in {"conventional", "fixed"} else "passthrough"
+    categorical = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
+    if policy == "fixed":
+        categorical = make_pipeline(SimpleImputer(strategy="most_frequent", keep_empty_features=True), categorical)
+    if config.estimator == "linear":
+        if policy == "native":
+            raise ValueError("The linear estimator requires a missing-value treatment.")
+        numeric = make_pipeline(SimpleImputer(strategy="median", keep_empty_features=True), StandardScaler())
     preprocess = ColumnTransformer([
         ("numeric", numeric, numbers),
-        ("categorical", OneHotEncoder(handle_unknown="ignore", sparse_output=False), categories),
+        ("categorical", categorical, categories),
     ])
     classifier = config.task == "classification"
     model_type = RandomForestClassifier if classifier else RandomForestRegressor
-    model = make_pipeline(preprocess, model_type(n_estimators=MODEL_TREES, max_depth=depth,
-                                                 random_state=config.seed, n_jobs=1))
+    estimator = model_type(n_estimators=MODEL_TREES, max_depth=depth, random_state=config.seed, n_jobs=1)
+    if config.estimator == "linear":
+        estimator = LogisticRegression(C=depth / 4, max_iter=1000) if classifier else Ridge(alpha=depth / 4)
+    model = make_pipeline(preprocess, estimator)
     trace.append({"component": "preprocessor_and_estimator", "phase": phase, "rows": x_fit.index.tolist()})
     model.fit(x_fit, fit[config.target])
     if classifier and not set(validate[config.target]).issubset(set(fit[config.target])):
@@ -194,8 +219,16 @@ def fit_and_score(fit, validate, config, policy, depth, trace, *, phase):
     predictions = model.predict(x_val)
     score = (balanced_accuracy_score(validate[config.target], predictions) if classifier
              else -mean_absolute_error(validate[config.target], predictions))
+    fitted = None
+    if phase == "final":
+        if config.estimator == "forest":
+            fitted = _fitted_fingerprint(preprocess, estimator, x_fit)
+        else:
+            fitted = sha256(np.asarray(preprocess.transform(x_fit), dtype="<f8").tobytes()
+                            + np.asarray(estimator.coef_, dtype="<f8").tobytes()
+                            + np.asarray(estimator.intercept_, dtype="<f8").tobytes()).hexdigest()
     return {"score": float(score), "predictions": predictions.tolist(),
-            "fitted_sha256": _fitted_fingerprint(preprocess, model[-1], x_fit) if phase == "final" else None,
+            "fitted_sha256": fitted,
             "features": preprocess.get_feature_names_out().tolist(),
             "decisions": [{"column": decision.column, "option": decision.option_id} for decision in decisions]}
 
@@ -209,8 +242,14 @@ def select_policy(development, config):
             scores = [fit_and_score(development.iloc[fit], development.iloc[val], config, policy, depth,
                                     trace, phase=f"inner_{index}")["score"]
                       for index, (fit, val) in enumerate(folds)]
-            candidates.append({"policy": policy, "depth": depth, "mean": float(np.mean(scores))})
+            row = {"policy": policy, "depth": depth, "mean": float(np.mean(scores))}
+            if config.selector == "guarded":
+                row["scores"] = scores
+            candidates.append(row)
     chosen = max(candidates, key=lambda candidate: candidate["mean"])
-    return {"chosen": chosen, "candidates": candidates, "trace": trace,
+    result = {"chosen": chosen, "candidates": candidates, "trace": trace,
             "folds": [{"fit": development.iloc[fit].index.tolist(), "validation": development.iloc[val].index.tolist()}
                       for fit, val in folds]}
+    if config.selector == "guarded":
+        result["chosen"], result["selection_evidence"] = guarded_choice(candidates, config.task)
+    return result

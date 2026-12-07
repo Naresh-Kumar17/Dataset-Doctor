@@ -1,0 +1,13 @@
+dataset,estimator,seed,arm,seconds,fits
+nonlinear_mnar,forest,17,estimator_aware,1.514038600000049,10
+nonlinear_mnar,forest,17,guarded,6.186103499999945,50
+nonlinear_mnar,linear,17,estimator_aware,0.3361803999998756,10
+nonlinear_mnar,linear,17,guarded,1.6162258000001657,40
+wine_mar,forest,17,estimator_aware,0.7378108000000339,10
+wine_mar,forest,17,guarded,4.083276000000069,50
+wine_mar,linear,17,estimator_aware,0.38823740000020734,10
+wine_mar,linear,17,guarded,1.8569875999999113,40
+diabetes_mcar,forest,17,estimator_aware,0.7134035999999924,10
+diabetes_mcar,forest,17,guarded,3.71394330000021,50
+diabetes_mcar,linear,17,estimator_aware,0.2895869000001312,10
+diabetes_mcar,linear,17,guarded,1.7342064000001756,40

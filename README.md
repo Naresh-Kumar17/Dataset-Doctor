@@ -361,3 +361,7 @@ Use the exploratory workspace to investigate data and treatments. For a fresh co
 - SDK. Import `ResearchStore` and `ResearchConfig` from `doctor.research`.
 
 Keep the SQLite file, experiment token, and exported results private. Research Mode is scoped to a local deployment and supported tabular tasks. See the [architecture](docs/research/RESEARCH_MODE_ARCHITECTURE.md), [validation results](docs/research/UPDATED_TEST_RESULTS.json), and [release limitations](docs/research/RELEASE_READINESS.md).
+
+### Experimental treatment selection
+
+Research Mode also supports `--selector guarded`, which retains a simpler reference policy when paired development-fold gains are small or inconsistent. The highest-mean selector remains the default. The [effectiveness report](docs/effectiveness/TREATMENT_SELECTION_ANALYSIS.md) documents the development results and their limits.

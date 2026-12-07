@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import secrets
 import sqlite3
+from time import monotonic, sleep
 import uuid
 
 from doctor.research_evaluation import ResearchConfig, fit_and_score, prepare_input, select_policy, split_input
@@ -105,6 +106,11 @@ class ResearchStore:
     def _consume(db, experiment, record):
         db.execute("INSERT OR IGNORE INTO exposed_datasets VALUES (?, ?)", (record["fingerprint"], experiment))
 
+    def _abort_pending(self, db, experiment, record):
+        attempt = record.pop("pending_final_attempt", None)
+        if attempt:
+            self._event(db, experiment, "final_scoring_aborted", "INVALIDATED", attempt_id=attempt)
+
     def record_exploratory_access(self, frame):
         """Mark a full-data view in another cooperating surface as exposed."""
         fingerprint = dataset_fingerprint(frame.reset_index(drop=True))
@@ -118,6 +124,7 @@ class ResearchStore:
                 record = json.loads(payload)
                 if record["state"] in {"PARTITIONED", "EXPLORING", "CONFIGURATION_FROZEN"}:
                     record["state"] = "INVALIDATED"
+                    self._abort_pending(db, experiment, record)
                     self._save(db, experiment, record)
                     self._event(db, experiment, "full_dataset_exploratory_access", "INVALIDATED")
 
@@ -158,7 +165,10 @@ class ResearchStore:
             record.update(state="CONFIGURATION_FROZEN", selection=selection)
             self._save(db, experiment, record)
             self._event(db, experiment, "freeze", record["state"], chosen=selection["chosen"])
-            return {"state": record["state"], "chosen": selection["chosen"], "candidates": selection["candidates"]}
+            summary = {"state": record["state"], "chosen": selection["chosen"], "candidates": selection["candidates"]}
+            if "selection_evidence" in selection:
+                summary["selection_evidence"] = selection["selection_evidence"]
+            return summary
 
     def explore(self, experiment, credential, frame):
         from doctor.issues.leakage.detect import LeakageDetector
@@ -187,33 +197,53 @@ class ResearchStore:
             if record["state"] == "INVALIDATED":
                 return {"state": record["state"]}
             record["state"] = "INVALIDATED"
+            self._abort_pending(db, experiment, record)
             self._consume(db, experiment, record)
             self._save(db, experiment, record)
             self._event(db, experiment, "invalidate_or_declare_external_access", record["state"])
             return {"state": record["state"]}
 
     def evaluate(self, experiment, credential, frame):
+        deadline = monotonic() + 1
+        while True:
+            with self._transaction() as db:
+                record = self._load(db, experiment, credential)
+                if record["state"] == "FINAL_EVALUATED":
+                    self._event(db, experiment, "cached_final_result", record["state"])
+                    return record["result"]
+                if not record.get("pending_final_attempt"):
+                    if record["state"] != "CONFIGURATION_FROZEN" or self._was_exposed(db, record):
+                        raise ResearchError("Final scoring requires a frozen configuration and eligible holdout.")
+                    frame = _verify_input(frame, record)
+                    if record["runtime"] != runtime_versions():
+                        raise ResearchError("Use the environment recorded during experiment creation.")
+                    attempt = uuid.uuid4().hex
+                    record["pending_final_attempt"] = attempt
+                    self._consume(db, experiment, record)
+                    self._save(db, experiment, record)
+                    self._event(db, experiment, "final_scoring_started", record["state"], attempt_id=attempt)
+                    break
+            if monotonic() >= deadline:
+                raise ResearchError("Final attempt already reserved. If its worker stopped, invalidate the experiment.")
+            sleep(0.025)
+
         failure = None
         with self._transaction() as db:
             record = self._load(db, experiment, credential)
-            if record["state"] == "FINAL_EVALUATED":
-                self._event(db, experiment, "cached_final_result", record["state"])
-                return record["result"]
-            if record["state"] != "CONFIGURATION_FROZEN" or self._was_exposed(db, record):
-                raise ResearchError("Final scoring requires a frozen configuration and eligible holdout.")
-            frame = _verify_input(frame, record)
-            if record["runtime"] != runtime_versions():
-                raise ResearchError("Use the environment recorded during experiment creation.")
-            self._consume(db, experiment, record)
+            if record.get("pending_final_attempt") != attempt:
+                raise ResearchError("Final attempt was invalidated before scoring.")
             try:
                 outcome, trace = _score_frozen(frame, record)
             except Exception as exc:
                 failure = exc
                 record["state"] = "INVALIDATED"
-                self._event(db, experiment, "final_scoring_failed", record["state"], error_type=type(exc).__name__)
+                self._event(db, experiment, "final_scoring_failed", record["state"],
+                            attempt_id=attempt, error_type=type(exc).__name__)
             else:
                 record.update(state="FINAL_EVALUATED", result=outcome, final_trace=trace)
-                self._event(db, experiment, "final_scoring", record["state"], rows=len(record["outer_test"]))
+                self._event(db, experiment, "final_scoring", record["state"],
+                            attempt_id=attempt, rows=len(record["outer_test"]))
+            del record["pending_final_attempt"]
             self._save(db, experiment, record)
         if failure is not None:
             message = str(failure) if isinstance(failure, ValueError) else "Final evaluation failed. The holdout was consumed."

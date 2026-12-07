@@ -20,7 +20,7 @@ for (const button of buttons) {
       const file = form.elements.file.files[0];
       if (file) data.append("file", file);
       if (create) {
-        for (const name of ["target", "task", "seed", "group", "time"]) {
+        for (const name of ["target", "task", "seed", "group", "time", "selector"]) {
           if (form.elements[name].value) data.append(name, form.elements[name].value);
         }
         for (const column of form.elements.exclude.value.split(",").map(value => value.trim()).filter(Boolean)) {

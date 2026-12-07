@@ -67,11 +67,12 @@ def create(request: Request, file: Annotated[UploadFile, File()], target: Annota
            task: Annotated[Literal["classification", "regression"], Form()],
            seed: Annotated[int, Form()] = 42, group: Annotated[str | None, Form()] = None,
            time: Annotated[str | None, Form()] = None,
-           exclude: Annotated[list[str] | None, Form()] = None):
+           exclude: Annotated[list[str] | None, Form()] = None,
+           selector: Annotated[Literal["max_mean", "guarded"], Form()] = "max_mean"):
     store = _call(_service)
     frame, _ = _call(load_csv, file.file, "research.csv", UPLOAD_LIMIT)
     return _call(store.create, frame, ResearchConfig(target, task, seed, group, time,
-                                                      excluded_features=tuple(exclude or ())))
+                                                      excluded_features=tuple(exclude or ()), selector=selector))
 
 
 @router.get("/experiments/{experiment}")

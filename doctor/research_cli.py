@@ -19,6 +19,7 @@ def add_parser(parent):
     create.add_argument("--target", required=True)
     create.add_argument("--task", required=True, choices=["classification", "regression"])
     create.add_argument("--seed", type=int, default=42)
+    create.add_argument("--selector", choices=["max_mean", "guarded"], default="max_mean")
     create.add_argument("--exclude", action="append", default=[])
     split = create.add_mutually_exclusive_group()
     split.add_argument("--group")
@@ -46,7 +47,7 @@ def run(args):
             if action == "create":
                 frame, _ = load_csv(args.dataset)
                 answer = store.create(frame, ResearchConfig(args.target, args.task, args.seed, args.group, args.time,
-                                                            excluded_features=tuple(args.exclude)))
+                                                            excluded_features=tuple(args.exclude), selector=args.selector))
             else:
                 credential = os.environ.get("DATASET_DOCTOR_EXPERIMENT_TOKEN", "")
                 if not credential:
