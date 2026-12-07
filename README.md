@@ -351,3 +351,13 @@ python -m tools.audit_benchmark
 ```
 
 The original requirements-based installation remains available. The audit reports in [docs/audit](docs/audit/) describe the evaluation design, benchmark inputs, measured results, security findings and outstanding release conditions.
+
+## Local Research Mode
+
+Use the exploratory workspace to investigate data and treatments. For a fresh confirmatory holdout, use the separate Research Mode workflow. It freezes a bounded training-side policy search, scores the outer partition once, and persists the result and replay history.
+
+- Browser. Set `DATASET_DOCTOR_RESEARCH_WEB=1`, bind the local server to loopback, and open `/research/`.
+- CLI. Run `python -m doctor research --help`.
+- SDK. Import `ResearchStore` and `ResearchConfig` from `doctor.research`.
+
+Keep the SQLite file, experiment token, and exported results private. Research Mode is scoped to a local deployment and supported tabular tasks. See the [architecture](docs/research/RESEARCH_MODE_ARCHITECTURE.md), [validation results](docs/research/UPDATED_TEST_RESULTS.json), and [release limitations](docs/research/RELEASE_READINESS.md).

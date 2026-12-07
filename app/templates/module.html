@@ -27,6 +27,10 @@
     </div>
   </div>
 
+  {% if module.id in ('split_eval', 'multi_model', 'error_analysis', 'explainability') %}
+    <p class="banner">Exploratory Mode. These results can guide iteration. Use a fresh Research Mode holdout for a confirmatory estimate.</p>
+  {% endif %}
+
   <!-- ELI5 Plain-English Explainer Card & Toggle (Phase 2) -->
   {% if eli5_guide %}
     <div style="margin-bottom: 24px;">

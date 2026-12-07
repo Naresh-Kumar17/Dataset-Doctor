@@ -1,0 +1,27 @@
+.research-workspace {
+  margin: 2rem auto;
+  max-width: 54rem;
+  padding: 0 1.25rem;
+}
+.research-controls, .research-controls label {
+  display: grid;
+  gap: .4rem;
+}
+.research-controls {
+  gap: .85rem;
+  margin: 1.5rem 0;
+}
+.research-controls input, .research-controls select, .research-controls button {
+  border: 1px solid currentColor;
+  padding: .55rem;
+}
+.research-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .55rem;
+}
+#research-result {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

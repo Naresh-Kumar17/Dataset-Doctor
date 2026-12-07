@@ -174,16 +174,12 @@ class LeakageDetector(Detector):
             if col == target_col:
                 continue
             provenance = ctx.feature_provenance.get(col) if ctx else None
-            if provenance and (
-                provenance.available_at_prediction is False
-                or provenance.derived_from_outcome
-                or provenance.generated_after_prediction
-            ):
+            if provenance and provenance.unavailable():
                 issues.append(Issue(
                     module_id="leakage", column=col, severity="high", certainty="certain",
                     title=f"Inadmissible feature by declared provenance: '{col}'",
                     description="The supplied feature provenance identifies outcome derivation or unavailability at prediction time.",
-                    evidence={"kind": "leakage", "subtype": "declared_provenance",
+                    evidence={"kind": "leakage", "subtype": "declared_provenance", "basis": "declared_provenance",
                               "action_recommended": "drop_column"},
                 ))
                 continue
@@ -212,6 +208,7 @@ class LeakageDetector(Detector):
                         evidence={
                             "kind": "leakage",
                             "subtype": "target_copy",
+                            "basis": "structural_association",
                             "column": col,
                             "target_column": target_col,
                             "correlation": 1.0,
@@ -249,6 +246,9 @@ class LeakageDetector(Detector):
                         )
                     )
                     continue
+
+            if ctx and ctx.structural_leakage_only:
+                continue
 
             # 3. Numeric Correlation & Non-Linear Proxy Analysis
             if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):

@@ -1,0 +1,131 @@
+{
+  "working_tree_source_test_sha256": "2de7e11070de935b21fad5e95d60de201be0ecfa3f30d543810aead6b6b885d2",
+  "cli_lifecycle": {
+    "passed": 1,
+    "failed": 0
+  },
+  "negative_replay_checks": [
+    "incompatible dependency version",
+    "unsupported task"
+  ],
+  "provenance_counterexample": {
+    "both_association_accuracy": 1.0,
+    "admissible_flags": 0,
+    "post_prediction_flags": 1
+  },
+  "baseline_commit": "3b48ce1e868455fc147557137959ca83e43d129a",
+  "branch": "codex/research-mode",
+  "environment": {
+    "host": "Windows x64",
+    "python": "3.14.7",
+    "numpy": "2.5.2",
+    "pandas": "3.0.5",
+    "scikit_learn": "1.9.1",
+    "scipy": "1.18.1",
+    "openmp_threads": 1,
+    "openblas_threads": 1
+  },
+  "starting_baseline": {
+    "combined": {
+      "tests": 388,
+      "failures": 1,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 387,
+      "seconds": 398.036,
+      "non_pass": [
+        {
+          "case": "test_independent::test_LEAK02_joint_xor_characterization",
+          "status": "failure"
+        }
+      ]
+    },
+    "permanent_passed": 361,
+    "independent_passed": 26,
+    "independent_failed": 1,
+    "remaining_independent_failure": "Original XOR expectation. Scientific scope characterization retained."
+  },
+  "post_change_permanent": {
+    "tests": 373,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 373,
+    "seconds": 257.315,
+    "non_pass": []
+  },
+  "post_change_preserved_independent": {
+    "tests": 27,
+    "failures": 1,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 26,
+    "seconds": 16.009,
+    "non_pass": [
+      {
+        "case": "test_independent::test_LEAK02_joint_xor_characterization",
+        "status": "failure"
+      }
+    ]
+  },
+  "targeted_research_and_web": {
+    "tests": 82,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 82,
+    "seconds": 143.473,
+    "non_pass": []
+  },
+  "post_change_coverage": {
+    "covered_lines": 7120,
+    "num_statements": 9794,
+    "percent_covered": 71.33580705009277,
+    "percent_covered_display": "71",
+    "missing_lines": 2674,
+    "excluded_lines": 0,
+    "percent_statements_covered": 72.69756994078007,
+    "percent_statements_covered_display": "73",
+    "num_branches": 3142,
+    "num_partial_branches": 534,
+    "covered_branches": 2108,
+    "missing_branches": 1034,
+    "percent_branches_covered": 67.09102482495226,
+    "percent_branches_covered_display": "67"
+  },
+  "mutation_cases": {
+    "stress_uses_heldout_labels": true,
+    "attribution_does_not_refit_remediation": true,
+    "identifier_excluded_before_clone_check": true,
+    "ignore_csv_width": true,
+    "research_fit_uses_validation_rows": true,
+    "research_allows_duplicate_outer_records": true,
+    "research_disables_cached_final_result": true
+  },
+  "chrome": {
+    "passed": 1,
+    "failed": 0,
+    "scope": "create, explore, freeze, final score, refresh, cached score, export"
+  },
+  "isolated_windows_replay": {
+    "passed": 3,
+    "failed": 0,
+    "modes": [
+      "random",
+      "group",
+      "time"
+    ]
+  },
+  "linux_replay": {
+    "blocked": 1,
+    "reason": "No Linux runtime installed on this host."
+  },
+  "advisories": {
+    "pinned_packages": 49,
+    "matches": 0
+  },
+  "pilot": {
+    "trials": 16,
+    "exact_same_environment_repeats": 16
+  }
+}

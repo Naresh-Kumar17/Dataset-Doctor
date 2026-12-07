@@ -1,0 +1,9 @@
+# Feature provenance and leakage uncertainty
+
+The detector distinguishes exact structural target relationships from potentially suspicious associations and from a caller's declaration of inadmissible provenance. `FeatureProvenance` records collection time, prediction time, outcome availability, collection process, explicit outcome derivation, entity role and deployment availability. Declared post-prediction collection and unavailable or outcome-derived features are flagged as provenance evidence. Outcome availability and collection-process descriptions provide context for review. They do not by themselves prove how a feature was calculated.
+
+Research Mode accepts explicit model exclusions through SDK configuration, CLI `--exclude`, or the browser. The future-feature regression verifies declared provenance and exclusion from fitted feature mappings. Unknown or ambiguous availability requires human review.
+
+A deterministic XOR can be constructed from valid pre-event inputs or from unavailable post-event inputs. The same observed values support both interpretations. This version abstains from statistical confirmation of joint-only proxies. A future optional pairwise screen should cap candidate count and time, use training folds only, calibrate false alarms on legitimate nonlinear controls, and output hypotheses for provenance review. No exhaustive multivariate search or automatic removal is implemented.
+
+The bounded pilot in `tools/research_provenance_pilot.py` fitted a four-cell lookup on development rows for a predeclared binary pair. It achieved 1.0 held-out accuracy in two otherwise identical cases. An association-only rule that called every strong relationship leakage would falsely accuse the legitimate case. With declared provenance, the detector flagged zero admissible inputs and exactly one declared post-prediction input. This is a controlled counterexample to semantic identification, not an estimate of field false-positive rates.
