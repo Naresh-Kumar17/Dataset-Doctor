@@ -11,18 +11,16 @@
 |_____/  \__,_|\__|\__,_||___/ \___|  \__| |____/ \___/ \___|\__|\___/ |_|   
 ```
 
-### *The Autonomous Data Diagnostics, ML Reliability & Leak-Free Remediation Platform*
+### *Tabular Data Diagnostics, Remediation, and Model Evaluation*
 
 [![Live Demo](https://img.shields.io/badge/Demo-Live%20on%20Render-00E599?style=for-the-badge&logo=render&logoColor=000)](https://dataset-doctor-8c7b.onrender.com/)
-[![20/20 Gates Passed](https://img.shields.io/badge/Engine%20Gates-20%2F20%20PASS%20(100%25)-7CFFB2?style=for-the-badge&logo=checkmarx&logoColor=000)](docs/gate_log.md)
-[![Test Suite](https://img.shields.io/badge/Tests-199%20Passed-FFD93D?style=for-the-badge&logo=pytest&logoColor=000)](tests/)
 [![AI Doctor Powered](https://img.shields.io/badge/AI%20Doctor-Gemini%20%7C%20OpenAI%20%7C%20Offline-B197FC?style=for-the-badge&logo=openai&logoColor=000)](#-autonomous-ai-doctor-second-opinion)
 [![MCP Server](https://img.shields.io/badge/MCP%20Server-7%20Tools%20Ready-6BCBFF?style=for-the-badge&logo=anthropic&logoColor=000)](#-model-context-protocol-mcp-server)
 [![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.14-FF6B9D?style=for-the-badge&logo=python&logoColor=000)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-gray?style=for-the-badge)](LICENSE)
 
 <p align="center">
-  <b>Ingest raw tabular data. Diagnose silent data traps. Get an autonomous AI Doctor's second opinion. Benchmark candidate fixes with 5-fold CV strictly on train data. Compare held-out scores for the selected strategies.</b>
+  <b>Ingest raw tabular data. Diagnose silent data traps. Request an advisory second opinion, compare candidate repairs on development data, and evaluate recorded decisions on a holdout.</b>
 </p>
 
 <p align="center">
@@ -40,24 +38,24 @@
 ---
 
 > [!IMPORTANT]
-> ### 🔒 The Non-Negotiable Invariant: *Split First, Protect Test Always*
+> ### 🔒 Evaluation boundaries
 > **The #1 cause of machine learning production failure is data leakage during preprocessing.**  
 > Most automated tools oversample, impute, or normalize before splitting—fabricating artificial 99% accuracy in Jupyter notebooks that instantly crashes in production.  
-> **Dataset Doctor locks an immutable test partition immediately upon ingestion.** The test set never loses rows, never gets resampled, and never participates in parameter fitting. Every diagnosis and candidate remediation is evaluated using 5-fold cross-validation strictly on training folds. **No destructive action is ever taken silently.**
+> For core supervised evaluation, Dataset Doctor constructs the split from the original frame, fits preprocessing inside each training fold, and preserves held-out row identities and target values. Candidate scoring depends on the advisor, selected split, and available data. The web preview is for exploration.
 
 ---
 
 ## ⚡ Why Dataset Doctor? (The Contrast)
 
-| Data Preparation Step | ❌ The Dangerous Status Quo | ✅ Dataset Doctor Clinical Guarantee |
+| Data Preparation Step | ❌ The Dangerous Status Quo | ✅ Dataset Doctor Workflow |
 | :--- | :--- | :--- |
-| **Data Splitting** | Oversample or impute first, split later *(Catastrophic Leakage)* | 🔒 **Split First**: Test partition cryptographically locked immediately; zero leakage |
+| **Data Splitting** | Oversample or impute first, split later *(Catastrophic Leakage)* | 🔒 **Split First**: The core evaluator fits transformations inside the training folds and scores a separate holdout. |
 | **Data Leakage** | Target copies and post-event features left undetected | 🩺 **Leakage Scanner**: Detects clones, scalar derivatives, inverted targets & index leaks |
 | **Missing Values** | Silently fill with column mean, distorting variances & distributions | 💡 **Evidence-Backed**: Compares median, drop, indicator via 5-fold CV on train folds |
 | **Class Imbalance** | Blind SMOTE before split *(Fabricates 99% fake recall)* | 📊 **Train-Only Resampling**: Balanced weighting & fold-safe SMOTE on training partition |
 | **Accuracy Illusion** | 95% nominal accuracy celebrated while minority recall is 0% | ⚠️ **Accuracy Guard**: Enforces Balanced Accuracy, F1, and PR-AUC on imbalanced targets |
 | **AI Reasoning** | Black-box heuristic rules without business or domain context | 🧠 **AI Doctor Second Opinion**: Semantic leakage reasoning via Gemini, OpenAI, or local offline |
-| **Agent Safety** | AI coding agents drop or snoop test rows during auto-cleaning | 🛡️ **MCP Safety Contract**: AI agents are physically blocked from mutating test partitions |
+| **Agent Safety** | AI coding agents drop or snoop test rows during auto-cleaning | 🛡️ **MCP Safety Contract**: The MCP server guards supported remediation operations and checks partition fingerprints. |
 | **Code Reproducibility** | Black-box pickle files you cannot inspect, verify, or audit | 💾 **Dataset fingerprints**: Standalone `reproduce.py` with SHA-256 experiment manifest |
 
 ---
@@ -81,7 +79,7 @@ flowchart LR
 
 1. **Step 1: Patient Intake & Schema Lock (`/profile`)**
    - Ingest raw CSV data, infer data types, isolate constant/ID columns, and lock the target column.
-   - The test partition is split and locked cryptographically before any transformations begin.
+   - Supervised evaluation derives its partitions from the original data. The web cleaning preview can inspect the full upload.
 2. **Step 2: Health Score & AI Second Opinion (`/module/quality_assessment`)**
    - 6-domain audit (Nulls, Duplicates, Types, Outliers, Imbalance, Leakage) aggregated into an evidence-weighted **Data Quality Score (0–100)** and Training Readiness Gate.
    - Autonomous **AI Doctor Second Opinion** scans semantic feature names, summarizes diagnostic risk, and generates a formal **Physician's Discharge Summary Letter**.
@@ -132,11 +130,11 @@ Most data tools only compute statistics. Dataset Doctor features an autonomous *
 <td width="50%" valign="top">
 
 ### 💡 2. Evidence-Backed Remediation
-* **5-Fold CV on Train**: Every repair option (imputation, clipping, resampling, drops) is validated with cross-validation on train folds.
+* **Advisor validation**: Supported candidates can be scored on development folds when the data and split permit a reliable comparison.
 * **Simplicity Tie-Breaker**: When candidate score deltas are within cross-validation noise variance, simpler non-destructive methods are chosen.
 * **Rare-Class Protection**: Protects extreme feature values in minority target classes from harmful row-dropping.
 * **Causal Ordering**: Enforces mathematically proven pipeline execution: `Types ➔ Nulls ➔ Duplicates ➔ Outliers ➔ Imbalance ➔ Leakage`.
-* **Zero Test Snooping**: Transformation parameters derive 100% from training data; zero test rows dropped.
+* **Train-side fit**: The core evaluator fits transformations on the training rows of each fold and checks held-out targets and row alignment.
 
 </td>
 </tr>
@@ -154,10 +152,10 @@ Most data tools only compute statistics. Dataset Doctor features an autonomous *
 <td width="50%" valign="top">
 
 ### 💾 4. Reproducing and verifying a run
-* **Cryptographic Manifest**: Computes deterministic 64-character SHA-256 hashes of raw data, clean train, and clean test partitions.
-* **Standalone `reproduce.py`**: Exports Python code requiring NumPy, pandas and scikit-learn. Compare fingerprints in the recorded environment.
-* **Audit Trail**: Every decision, override, and parameter is permanently logged in a sequential JSON manifest.
-* **Tamper Verification**: Built-in verification engine detects floating-point drift or data tampering down to the single cell.
+* **Cleaning export** replays recorded cleaning steps. The web script uses `raw_data.csv` and writes `cleaned_data.csv`.
+* **Core experiment export** records row positions, dataset and transformation fingerprints, split configuration, decisions, model settings, dependencies, predictions and metrics. Export from `DatasetDoctor.export_experiment("experiment.json")` or `POST /api/experiment/export`. Replay a CSV in the recorded environment with `python -m doctor.export experiment.json dataset.csv replay`.
+* The web dashboards support exploratory analysis. For an SDK confirmatory workflow, use `evaluate(purpose="exploratory")` during iteration and request `evaluate(purpose="final")` once. Keep outer rows private in your own workflow.
+* Group and chronology modes require complete group IDs or valid timestamps. The scanner reports detectable structural associations and can use caller-provided feature provenance. Joint-only proxies may go undetected. Binary classification, multiclass classification and regression are supported tabular tasks. Dedicated forecasting, multilabel and survival evaluation are outside this workflow.
 
 </td>
 </tr>
@@ -184,15 +182,15 @@ Dataset Doctor exposes a native **Model Context Protocol (MCP)** server (`doctor
 
 | MCP Tool Name | Description | Safety Guardrail |
 | :--- | :--- | :--- |
-| `doctor_load_dataset` | Loads CSV and cryptographically locks train/test partitions | Test partition immediately hashed & locked |
+| `doctor_load_dataset` | Loads CSV and records train/test partitions | Test partition fingerprint recorded |
 | `doctor_audit_quality` | Evaluates 6-domain risk matrix and returns 0–100 Health Score | Read-only analysis |
 | `doctor_get_recommendations`| Returns 5-fold CV repair advice for any target column | Strict CV evaluation on train folds |
 | `doctor_apply_remediation` | Fits transformer on train and updates active pipeline | **Agent Safety Contract**: Blocks test row dropping |
-| `doctor_evaluate_baseline` | Evaluates model performance against locked test partition | Test data never snooped for training |
-| `doctor_export_reproduce` | Exports standalone `reproduce.py` and SHA-256 manifest | Full reproducible provenance |
+| `doctor_evaluate_baseline` | Evaluates model performance against locked test partition | Partition checks apply to the baseline tool |
+| `doctor_export_reproduce` | Exports standalone `reproduce.py` and SHA-256 manifest | Cleaning replay and recorded data fingerprints |
 | `doctor_ai_consultation` | Requests AI Doctor second opinion & clinical discharge letter | Read-only autonomous reasoning |
 
-> 🛡️ **The Agent Safety Contract**: Even when an autonomous AI agent controls data remediation, the test partition remains cryptographically locked and read-only. If an AI agent attempts to drop, resample, or mutate test rows, the MCP server intercepts the call and raises an `AgentSafetyViolation`.
+> MCP applies application-level checks to supported remediation operations. For hosted use, enforce dataset ownership and isolation in the deployment.
 
 ---
 
@@ -261,53 +259,20 @@ folds containing every class. The requested holdout fraction applies to groups.
 
 ## 🔬 Empirical Proof: The Accident Severity Benchmark
 
-To prove why **"Split First, Protect Test Always"** is essential, we benchmarked the UK Road Accident Severity dataset comparing common data science mistakes against Dataset Doctor:
+The bundled example compares oversampling order and class weighting on a single UK Road Accident Severity sample and split.
 
 | Preprocessing Workflow | Nominal Accuracy | Severe Recall | Severe F1 | Ground-Truth Finding |
 | :--- | :---: | :---: | :---: | :--- |
 | ❌ **Oversample Before Split** *(Common Mistake)* | 0.9574 | **0.9941** | 0.9589 | 🚨 **Dangerous Illusion**: Synthetic duplicates leaked into test folds. 99% recall was fabricated! |
 | 🔍 **Split First, Raw Data** *(Honest Baseline)* | 0.8700 | 0.2167 | 0.3333 | 📉 **Real Baseline**: 87% accuracy is misleading. The raw model misses **78% of severe accidents**! |
-| ✅ **Split First, Class Weights** *(Dataset Doctor)* | 0.8375 | **0.4000** | **0.4248** | 🎯 **Genuine Improvement**: Minority recall doubles (+84%) with **zero test leakage** and zero synthetic rows. |
+| ✅ **Split First, Class Weights** *(Dataset Doctor)* | 0.8375 | **0.4000** | **0.4248** | 🎯 **Genuine Improvement**: Minority recall rose from 0.2167 to 0.4000 for this split, while accuracy fell. No synthetic rows were used for class weighting. |
 | ✅ **Split First, Resample Train Only** *(Dataset Doctor)* | 0.8500 | **0.3167** | **0.3878** | 🛡️ **Clean Resampling**: Oversampling kept strictly inside training folds. Test set distribution is 100% untouched. |
 
 ---
 
-## 🏆 Automated Test Bench (20/20 Gates Passed)
+## Automated test bench
 
-Every diagnostic engine is continuously audited against planted datasets with known ground-truth defects:
-
-```bash
-$ python -m doctor.bench --all
-=================================================================
-DATASET DOCTOR: AUTOMATED TEST BENCH (20 GATES)
-=================================================================
-  [PASS] Gate 01: Ingestion & Schema Profiling Engine
-  [PASS] Gate 02: Null & Sentinel Value Detection (850/850 planted NaNs found)
-  [PASS] Gate 03: Stratified Partition & Leakage Isolation
-  [PASS] Gate 04: Null Advisor & Fold-Safe Imputation
-  [PASS] Gate 05: Exact, Near & Conflicting Deduplication
-  [PASS] Gate 06: Data Types, Dates & Boolean Normalization
-  [PASS] Gate 07: Outlier Detection & MAD Boundary Limits
-  [PASS] Gate 08: Outlier Clipping & Rare-Class Protection
-  [PASS] Gate 09: Class Imbalance & Accuracy Paradox Diagnostics
-  [PASS] Gate 10: Imbalance Advisor & Fold-Safe Resampling
-  [PASS] Gate 11: Data Leakage Detection & Target Correlation Scanner
-  [PASS] Gate 12: Leakage Insulation & Column Pruning
-  [PASS] Gate 13: 10-Step Causal Remediation Pipeline
-  [PASS] Gate 14: Unified Data-to-Model Quality Assessment (0–100 Score)
-  [PASS] Gate 15: Multi-Model Benchmark & Overfitting Guards
-  [PASS] Gate 16: Model Diagnostics & Subgroup Error Slicing
-  [PASS] Gate 17: Model Explainability & Feature Pruning Advisor
-  [PASS] Gate 18: Headless Python Core SDK & Terminal CLI
-  [PASS] Gate 19: Full Experiment Manifest & Bit-for-Bit SHA-256 Reproducibility
-  [PASS] Gate 20: Model Context Protocol (MCP) Server & Agent Safety Contract
-=================================================================
-RESULT: ALL 20/20 BENCHMARK GATES PASSED (100% FIDELITY)
-=================================================================
-```
-
----
-
+Run `python -m doctor bench --all` to check the bundled planted fixtures. See the [remediation test results](docs/remediation/REGRESSION_TEST_RESULTS.json) for the tested tree and environment.
 ## ⚡ Quick Start
 
 ### 🌐 Instant 1-Click Guest Demo
@@ -334,7 +299,7 @@ Open **[http://127.0.0.1:8000](http://127.0.0.1:8000)** in your browser.
 
 ### 🧪 Run Test Suite
 ```bash
-# Run full pytest test suite (199 tests passing)
+# Run pytest
 python -m pytest
 
 # Run the 20 automated diagnostic benchmark gates
@@ -365,15 +330,15 @@ All architectural specifications, security hardening guides, and developer docum
 - **Core Analytics**: Python 3.11+, `pandas`, `numpy`, `scikit-learn`, `imbalanced-learn`, `scipy`
 - **AI Physician Layer**: Google Gemini REST API, OpenAI-compatible API, Built-in Offline Expert Rule Synthesizer
 - **Web Application**: `FastAPI`, `Uvicorn`, `Jinja2`, `HTTPX`
-- **Styling**: Pure Neo-Brutalism (Handcrafted CSS tokens, zero heavy framework dependencies, lightning-fast rendering)
+- **Styling**: Pure Neo-Brutalism (Handcrafted CSS tokens, zero heavy framework dependencies, server-rendered pages)
 - **Protocol**: Model Context Protocol (MCP) JSON-RPC 2.0 stdio server
-- **Quality Assurance**: `pytest` (**199 tests passing**), Automated Test Bench (**20/20 gates passing at 100%**)
+- **Quality Assurance**: pytest and the CLI benchmark gates
 
 ---
 
 ## 📄 License
 
-Distributed under the [MIT License](LICENSE). Built for honest, leak-free machine learning.
+Distributed under the [MIT License](LICENSE).
 
 ### Reproducing the Windows audit
 

@@ -247,13 +247,21 @@ def get_column_advice(column: str, request: Request):
     """
     Evaluates remediation options for a specific column and returns ranked recommendations.
     """
-    df, target_col, task_type, _ = _get_active_df_and_target(request, column=column)
+    df, target_col, task_type, session = _get_active_df_and_target(request, column=column)
 
     if column not in df.columns:
         raise HTTPException(status_code=404, detail=f"Column '{column}' not found in dataset.")
 
+    from app.routes.issues import _diagnostic_config, _diagnostic_holdout
+    config = _diagnostic_config(session)
+    if target_col:
+        try:
+            df = _diagnostic_holdout(df, target_col, task_type, session).train_df
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     detector = NullDetector()
-    ctx = DetectionContext(target_column=target_col, task_type=task_type)
+    ctx = DetectionContext(target_column=target_col, task_type=task_type,
+                           group_column=config.group_column, time_column=config.time_column)
     issues = detector.detect(df, ctx=ctx)
 
     matching_issue = next((iss for iss in issues if iss.column == column), None)
@@ -272,7 +280,10 @@ def get_column_advice(column: str, request: Request):
         )
 
     advisor = NullAdvisor()
-    rec = advisor.advise(matching_issue, df, target=target_col, ctx=ctx)
+    rec = advisor.advise(
+        matching_issue, df, target=target_col, ctx=ctx,
+        measure=column not in (ctx.group_column, ctx.time_column),
+    )
 
     return {
         "column": column,

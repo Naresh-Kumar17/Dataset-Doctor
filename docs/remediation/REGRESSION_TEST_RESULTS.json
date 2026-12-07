@@ -1,0 +1,265 @@
+{
+  "base_commit": "a6dde8e8485f477783f448a9d69b8513e8486bce",
+  "branch": "codex/post-audit-remediation",
+  "source_and_test_tree_sha256": "5b8276a91abc1fc15a6aab33184cd47d2bca62d86aca4d5ef3d4856c7706f9be",
+  "environment": {
+    "os": "Windows 10 Pro 22H2 x64",
+    "python": "3.14.7",
+    "pandas": "3.0.5",
+    "scikit_learn": "1.9.1",
+    "coverage": "7.18.0",
+    "hypothesis": "6.170.32",
+    "openmp_threads": 1,
+    "openblas_threads": 1
+  },
+  "suites": {
+    "original_independent_reproduction": {
+      "passed": 20,
+      "failed": 7,
+      "errors": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "seconds": 19.21,
+      "exceptions": [
+        {
+          "test": "::test_ING04_ragged_row_is_rejected",
+          "kind": "failure",
+          "message": "Failed: DID NOT RAISE MalformedCSVError"
+        },
+        {
+          "test": "::test_CV04_stress_label_encoder_only_fits_training",
+          "kind": "failure",
+          "message": "AssertionError: assert 'heldout_only_label' not in ['no', 'no', 'no', 'yes', 'no', 'no', ...]"
+        },
+        {
+          "test": "::test_LEAK02_joint_xor_characterization",
+          "kind": "failure",
+          "message": "AssertionError: assert (set() & {'first', 'second'})"
+        },
+        {
+          "test": "::test_EXP01_replay_keeps_separate_output_partitions",
+          "kind": "failure",
+          "message": "AssertionError: assert False\n +  where False = exists()\n +    where exists = (WindowsPath('C:/Users/3tee/.codex/visualizations/2026/12/07/01a25164-7669-7280-ab67-0fa62af0f087/audit/remediation-pre/test_EXP01_replay_keeps_separa0') / 'test_clean.csv').exists"
+        },
+        {
+          "test": "::test_CV05_sdk_attribution_remediation_is_fitted_after_validation_split",
+          "kind": "failure",
+          "message": "assert (0 == 1)\n +  where 0 = len([])"
+        },
+        {
+          "test": "::test_API01_wrong_json_type_returns_client_error",
+          "kind": "failure",
+          "message": "assert 500 in (400, 422)\n +  where 500 = <Response [500 Internal Server Error]>.status_code"
+        },
+        {
+          "test": "::test_LEAK03_identifier_named_id_is_checked_for_exact_clone",
+          "kind": "failure",
+          "message": "AssertionError: assert 'id' in set()"
+        }
+      ]
+    },
+    "unchanged_audit_assertions_after": {
+      "passed": 26,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 1,
+      "blocked": 0,
+      "seconds": 25.295,
+      "exceptions": [
+        {
+          "test": "::tests.test_csv_properties",
+          "kind": "skipped",
+          "message": "collection skipped"
+        },
+        {
+          "test": "::test_LEAK02_joint_xor_characterization",
+          "kind": "failure",
+          "message": "AssertionError: assert (set() & {'first', 'second'})"
+        }
+      ]
+    },
+    "full_permanent_suite": {
+      "passed": 361,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "seconds": 233.757,
+      "exceptions": []
+    },
+    "final_parser_and_audit_focus": {
+      "passed": 86,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "seconds": 43.421,
+      "exceptions": []
+    },
+    "cli_module_gates": {
+      "passed": 19,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "case_results": {
+        "nulls": "PASS",
+        "split_eval": "PASS",
+        "nulls_advisor": "PASS",
+        "duplicates": "PASS",
+        "types": "PASS",
+        "outliers": "PASS",
+        "outliers_advisor": "PASS",
+        "imbalance": "PASS",
+        "imbalance_advisor": "PASS",
+        "leakage": "PASS",
+        "leakage_advisor": "PASS",
+        "pipeline": "PASS",
+        "quality_assessment": "PASS",
+        "multi_model": "PASS",
+        "error_analysis": "PASS",
+        "explainability": "PASS",
+        "sdk_cli": "PASS",
+        "manifest": "PASS",
+        "mcp": "PASS"
+      }
+    },
+    "chrome": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "verified": "upload through core experiment download and cleaning script execution"
+    },
+    "targeted_mutation": {
+      "killed": 4,
+      "survived": 0,
+      "scope": "two fit paths, clone scan, CSV width"
+    }
+  },
+  "coverage": {
+    "full_suite_totals": {
+      "covered_lines": 6673,
+      "num_statements": 9264,
+      "percent_covered": 70.86054866100588,
+      "percent_covered_display": "71",
+      "missing_lines": 2591,
+      "excluded_lines": 0,
+      "percent_statements_covered": 72.03151986183074,
+      "percent_statements_covered_display": "72",
+      "num_branches": 2984,
+      "num_partial_branches": 496,
+      "covered_branches": 2006,
+      "missing_branches": 978,
+      "percent_branches_covered": 67.22520107238606,
+      "percent_branches_covered_display": "67"
+    },
+    "selected_modules": {
+      "doctor\\api.py": {
+        "covered_lines": 180,
+        "num_statements": 200,
+        "percent_covered": 86.22047244094489,
+        "percent_covered_display": "86",
+        "missing_lines": 20,
+        "excluded_lines": 0,
+        "percent_statements_covered": 90.0,
+        "percent_statements_covered_display": "90",
+        "num_branches": 54,
+        "num_partial_branches": 11,
+        "covered_branches": 39,
+        "missing_branches": 15,
+        "percent_branches_covered": 72.22222222222223,
+        "percent_branches_covered_display": "72"
+      },
+      "doctor\\evaluate.py": {
+        "covered_lines": 419,
+        "num_statements": 448,
+        "percent_covered": 90.0,
+        "percent_covered_display": "90",
+        "missing_lines": 29,
+        "excluded_lines": 0,
+        "percent_statements_covered": 93.52678571428571,
+        "percent_statements_covered_display": "94",
+        "num_branches": 182,
+        "num_partial_branches": 34,
+        "covered_branches": 148,
+        "missing_branches": 34,
+        "percent_branches_covered": 81.31868131868131,
+        "percent_branches_covered_display": "81"
+      },
+      "doctor\\explainability.py": {
+        "covered_lines": 136,
+        "num_statements": 152,
+        "percent_covered": 86.19047619047619,
+        "percent_covered_display": "86",
+        "missing_lines": 16,
+        "excluded_lines": 0,
+        "percent_statements_covered": 89.47368421052632,
+        "percent_statements_covered_display": "89",
+        "num_branches": 58,
+        "num_partial_branches": 11,
+        "covered_branches": 45,
+        "missing_branches": 13,
+        "percent_branches_covered": 77.58620689655173,
+        "percent_branches_covered_display": "78"
+      },
+      "doctor\\export.py": {
+        "covered_lines": 56,
+        "num_statements": 82,
+        "percent_covered": 64.70588235294117,
+        "percent_covered_display": "65",
+        "missing_lines": 26,
+        "excluded_lines": 0,
+        "percent_statements_covered": 68.29268292682927,
+        "percent_statements_covered_display": "68",
+        "num_branches": 20,
+        "num_partial_branches": 6,
+        "covered_branches": 10,
+        "missing_branches": 10,
+        "percent_branches_covered": 50.0,
+        "percent_branches_covered_display": "50"
+      },
+      "doctor\\loader.py": {
+        "covered_lines": 116,
+        "num_statements": 132,
+        "percent_covered": 87.64044943820225,
+        "percent_covered_display": "88",
+        "missing_lines": 16,
+        "excluded_lines": 0,
+        "percent_statements_covered": 87.87878787878788,
+        "percent_statements_covered_display": "88",
+        "num_branches": 46,
+        "num_partial_branches": 6,
+        "covered_branches": 40,
+        "missing_branches": 6,
+        "percent_branches_covered": 86.95652173913044,
+        "percent_branches_covered_display": "87"
+      },
+      "doctor\\simulator.py": {
+        "covered_lines": 136,
+        "num_statements": 142,
+        "percent_covered": 92.93478260869566,
+        "percent_covered_display": "93",
+        "missing_lines": 6,
+        "excluded_lines": 0,
+        "percent_statements_covered": 95.77464788732394,
+        "percent_statements_covered_display": "96",
+        "num_branches": 42,
+        "num_partial_branches": 7,
+        "covered_branches": 35,
+        "missing_branches": 7,
+        "percent_branches_covered": 83.33333333333333,
+        "percent_branches_covered_display": "83"
+      }
+    }
+  },
+  "benchmark": {
+    "before_trials": 100,
+    "after_trials": 100,
+    "all_rows_match_ignoring_time": true
+  },
+  "notes": [
+    "Suite counts overlap. The independent after run also collected one optional property module before Hypothesis was available.",
+    "The unchanged original XOR assertion still fails by design. Permanent regression proves the fixture and documents the univariate limit.",
+    "No live API providers, cross-platform replay, or production deployment were tested."
+  ]
+}

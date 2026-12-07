@@ -7,7 +7,6 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import StratifiedKFold
 from sklearn.metrics import f1_score
 
 from doctor.base import Advisor, Decision, DetectionContext, Issue, Option, Recommendation
@@ -74,6 +73,7 @@ class OutlierAdvisor(Advisor):
                 train_df=train_df,
                 target=target,
                 random_seed=random_seed,
+                ctx=ctx,
             )
         else:
             measured_options = [
@@ -233,24 +233,22 @@ class OutlierAdvisor(Advisor):
         train_df: pd.DataFrame,
         target: str,
         random_seed: int = 42,
+        ctx: Optional[DetectionContext] = None,
     ) -> List[Option]:
-        from sklearn.model_selection import KFold
         from sklearn.ensemble import RandomForestRegressor
         from sklearn.metrics import r2_score
-        from doctor.evaluate import Preprocessor, optimal_n_jobs
+        from doctor.evaluate import Preprocessor, optimal_n_jobs, advisor_validation_folds
 
         results: List[Option] = []
         clean_target_df = train_df.dropna(subset=[target]).copy()
         y_all = clean_target_df[target]
         is_regression = bool(pd.api.types.is_numeric_dtype(y_all) and y_all.nunique() > 20)
 
-        if is_regression:
-            n_splits = min(5, max(2, len(clean_target_df)))
-            cv = KFold(n_splits=n_splits, shuffle=True, random_state=random_seed)
-        else:
-            min_cls_cnt = int(y_all.value_counts().min()) if not y_all.empty else 2
-            n_splits = max(2, min(5, min_cls_cnt))
-            cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_seed)
+        ctx = ctx or DetectionContext(random_seed=random_seed)
+        if ctx.task_type:
+            is_regression = ctx.task_type == "regression"
+        split_column = ctx.group_column or ctx.time_column
+        splits = advisor_validation_folds(clean_target_df, target, ctx, classification=not is_regression)
 
         n_jobs_val = optimal_n_jobs(len(clean_target_df))
 
@@ -258,9 +256,12 @@ class OutlierAdvisor(Advisor):
             scores: List[float] = []
             rows_kept_list: List[int] = []
 
-            for train_idx, val_idx in cv.split(clean_target_df, y_all):
+            for train_idx, val_idx in splits:
                 fold_train = clean_target_df.iloc[train_idx].copy()
                 fold_val = clean_target_df.iloc[val_idx].copy()
+                if split_column:
+                    fold_train = fold_train.drop(columns=split_column)
+                    fold_val = fold_val.drop(columns=split_column)
 
                 dec = Decision(
                     issue_id="outliers",

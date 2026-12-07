@@ -57,6 +57,15 @@ class Decision:
     timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
 
 
+@dataclass(frozen=True)
+class FeatureProvenance:
+    available_at_prediction: Optional[bool] = None
+    collection_timestamp: Optional[str] = None
+    entity_identifier: bool = False
+    derived_from_outcome: bool = False
+    generated_after_prediction: bool = False
+
+
 @dataclass
 class DetectionContext:
     """Contextual metadata passed to detectors."""
@@ -65,6 +74,9 @@ class DetectionContext:
     minority_share: Optional[float] = None
     random_seed: int = 42
     dataset_size: Optional[int] = None
+    group_column: Optional[str] = None
+    time_column: Optional[str] = None
+    feature_provenance: Dict[str, FeatureProvenance] = field(default_factory=dict)
 
 
 class Detector:

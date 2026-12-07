@@ -5,7 +5,8 @@ and returns clear, user-friendly errors on invalid or malformed files.
 """
 import csv
 from dataclasses import dataclass
-from io import BytesIO, StringIO
+from io import StringIO
+from itertools import islice
 import os
 from typing import BinaryIO, Tuple
 import chardet
@@ -14,6 +15,8 @@ import pandas as pd
 DEFAULT_MAX_FILE_SIZE_MB = 50
 MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", str(DEFAULT_MAX_FILE_SIZE_MB)))
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024  # Default 50 MB
+# A record can legitimately dedicate the upload's byte budget to one field.
+csv.field_size_limit(max(csv.field_size_limit(), min(MAX_FILE_SIZE_BYTES, 2**31 - 1)))
 
 
 @dataclass
@@ -152,26 +155,58 @@ def load_csv(
     # Check for empty lines only
     if not text_content.strip():
         raise EmptyFileError(f"File '{filename}' contains only whitespace or blank lines.")
+    if "\x00" in text_content:
+        raise MalformedCSVError(f"File '{filename}' contains an unexpected NUL character.")
 
-    # 5. Read with pandas
-    # Attempt with default comma first
+    # Validate logical records before pandas can infer an implicit index.
     try:
+        stream = StringIO(text_content.removeprefix("\ufeff"), newline="")
+        delimiter = ","
+        best_score = None
+        for candidate in (",", ";", "\t"):
+            stream.seek(0)
+            reader = csv.reader(stream, delimiter=candidate, strict=True)
+            try:
+                header = next((row for row in reader if row), [])
+                if len(header) < 2:
+                    continue
+                matching = mismatching = 0
+                for row in islice((row for row in reader if row), 4):
+                    if len(row) == len(header):
+                        matching += 1
+                    else:
+                        mismatching += 1
+            except csv.Error:
+                continue
+            score = (matching, -mismatching)
+            if best_score is None or score > best_score:
+                delimiter = candidate
+                best_score = score
+        stream.seek(0)
+        reader = csv.reader(stream, delimiter=delimiter, strict=True)
+        header = next((row for row in reader if row), [])
+        names = [name.strip() for name in header]
+        if not names or any(not name for name in names):
+            raise MalformedCSVError(f"File '{filename}' has a missing column name in the header.")
+        if len(names) != len(set(names)):
+            raise MalformedCSVError(f"File '{filename}' has duplicate column names in the header.")
+        for record in reader:
+            if record and len(record) != len(header):
+                raise MalformedCSVError(
+                    f"File '{filename}', record ending at line {reader.line_num}: "
+                    f"expected {len(header)} fields but found {len(record)}. "
+                    "Use a delimiter for each field and quote values containing delimiters."
+                )
+        stream.seek(0)
         df = pd.read_csv(
-            StringIO(text_content),
+            stream,
+            sep=delimiter,
             keep_default_na=False,
             encoding=encoding,
             on_bad_lines="error"
         )
-        delimiter = ","
-        # If only 1 column was read, check if lines contain semicolons or tabs
-        if len(df.columns) == 1:
-            for candidate in (";", "\t"):
-                header = next(csv.reader(StringIO(text_content.lstrip()), delimiter=candidate))
-                if len(header) > 1:
-                    df = pd.read_csv(StringIO(text_content), sep=candidate,
-                                     keep_default_na=False, on_bad_lines="error")
-                    delimiter = candidate
-                    break
+    except MalformedCSVError:
+        raise
     except pd.errors.EmptyDataError:
         raise EmptyFileError(f"File '{filename}' contains no parseable data.")
     except Exception as e:

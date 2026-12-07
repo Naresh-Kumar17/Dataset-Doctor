@@ -11,7 +11,6 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import StratifiedKFold
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, precision_recall_curve, auc
 
 from doctor.base import Advisor, Decision, DetectionContext, Issue, Option, Recommendation
@@ -71,6 +70,7 @@ class ImbalanceAdvisor(Advisor):
                 train_df=train_df,
                 minority_class=minority_class,
                 random_seed=random_seed,
+                ctx=ctx,
             )
         else:
             measured_options = [
@@ -162,10 +162,14 @@ class ImbalanceAdvisor(Advisor):
         train_df: pd.DataFrame,
         minority_class: Any,
         random_seed: int = 42,
+        ctx: Optional[DetectionContext] = None,
     ) -> List[Option]:
         # Leak-free CV evaluation: fit Preprocessor STRICTLY inside each training fold
         clean_df = train_df.dropna(subset=[target_col]).copy()
-        X_raw = clean_df.drop(columns=[target_col])
+        from doctor.evaluate import advisor_validation_folds
+        ctx = ctx or DetectionContext(random_seed=random_seed)
+        split_column = ctx.group_column or ctx.time_column
+        X_raw = clean_df.drop(columns=[target_col] + ([split_column] if split_column else []))
         y_raw = clean_df[target_col]
         n_jobs_val = optimal_n_jobs(len(clean_df))
 
@@ -176,10 +180,7 @@ class ImbalanceAdvisor(Advisor):
         else:
             y = y_raw
 
-        min_cls_count = int(y.value_counts().min()) if not y.empty else 2
-        n_splits = max(2, min(5, min_cls_count))
-        skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_seed)
-        splits = list(skf.split(X_raw, y))
+        splits = advisor_validation_folds(clean_df, target_col, ctx, classification=True)
 
         # Encode fold splits once per fold cleanly without leaking validation statistics
         encoded_folds = []

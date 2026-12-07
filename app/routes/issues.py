@@ -4,10 +4,12 @@ Renders individual issue module status, detection results, and advisor cards.
 """
 import logging
 from pathlib import Path
+from typing import Literal
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, ConfigDict, SecretStr
 
 logger = logging.getLogger("dataset_doctor.issues")
 
@@ -32,17 +34,21 @@ SAMPLE_PIPELINE = Path(__file__).resolve().parent.parent.parent / "data" / "plan
 SAMPLE_EXPLAINABILITY = Path(__file__).resolve().parent.parent.parent / "data" / "planted" / "explainability.csv"
 
 
+def _diagnostic_config(session):
+    from doctor.split import SplitConfig
+    mode = session.split_mode if session else "random"
+    return SplitConfig(
+        group_column=session.split_column if mode == "group" else None,
+        time_column=session.split_column if mode == "time" else None,
+    )
+
+
 def _diagnostic_holdout(df, target, task_type, session):
-    from doctor.split import SplitConfig, split_dataset
+    from doctor.split import split_dataset
 
     source = session.raw_df if session and session.raw_df is not None else df
-    mode = session.split_mode if session else "random"
     return split_dataset(
-        source, target, task_type=task_type,
-        config=SplitConfig(
-            group_column=session.split_column if mode == "group" else None,
-            time_column=session.split_column if mode == "time" else None,
-        ),
+        source, target, task_type=task_type, config=_diagnostic_config(session),
     )
 
 
@@ -416,6 +422,8 @@ def get_module_page(module_id: str, request: Request):
                 )
                 evaluation_df = session.raw_df if session and session.raw_df is not None else df
                 split_info = split_dataset(evaluation_df, target=target, task_type=task_type, config=config)
+                if session:
+                    session.record_evaluation("split_evaluation", outer_access=True)
                 eval_result = evaluate_split(
                     split_info.train_df,
                     split_info.test_df,
@@ -542,6 +550,8 @@ def get_module_page(module_id: str, request: Request):
             try:
                 split = _diagnostic_holdout(df, target_col, task_type, session)
                 decisions = _evaluation_decisions(session, target_col)
+                if session:
+                    session.record_evaluation("model_comparison", outer_access=True)
                 experiment_result = MultiModelExperiment().run_experiment(
                     split.train_df, split.test_df, target_col, task_type=split.task_type,
                     group_column=group, time_column=time,
@@ -583,6 +593,8 @@ def get_module_page(module_id: str, request: Request):
                 from doctor.pipeline import fit_evaluation_remediation
                 from sklearn.ensemble import RandomForestClassifier
                 split = _diagnostic_holdout(df, target_col, task_type, session)
+                if session:
+                    session.record_evaluation("error_analysis", outer_access=True)
                 tr, te = fit_evaluation_remediation(
                     split.train_df, split.test_df, target_col, _evaluation_decisions(session, target_col),
                     split_column=session.split_column if split_mode != "random" else None,
@@ -625,6 +637,8 @@ def get_module_page(module_id: str, request: Request):
                 explainer = ModelExplainer(n_repeats=5, random_state=42)
                 tr = _diagnostic_holdout(df, target_col, task_type, session).train_df
                 if len(tr) >= 10:
+                    if session:
+                        session.record_evaluation("attribution", outer_access=False)
                     attribution_profile = explainer.explain(
                         tr, target_column=target_col,
                         group_column=session.split_column if split_mode == "group" else None,
@@ -683,6 +697,7 @@ def get_module_page(module_id: str, request: Request):
             "split_info": split_info,
             "split_mode": split_mode,
             "has_cleaning_decisions": bool(session and session.decisions),
+            "can_export_experiment": bool(session and session.raw_df is not None and session.target_column),
             "split_error": split_error,
             "eval_result": eval_result,
             "split_demo": split_demo,
@@ -701,8 +716,40 @@ def get_module_page(module_id: str, request: Request):
     )
 
 
+class ConsultationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    provider: Literal["offline", "openai", "gemini", "auto"] = "offline"
+    api_key: SecretStr | None = None
+
+
+class StressRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stress_id: Literal[
+        "all", "covariate_drift", "outage_missingness", "category_shock", "extreme_tail_surge"
+    ] = "all"
+
+
+@router.post("/api/experiment/export")
+def export_core_experiment(request: Request):
+    from doctor.export import build_experiment
+
+    session = get_session(request.cookies.get("session_id"))
+    if not session or session.raw_df is None or not session.target_column:
+        raise HTTPException(status_code=409, detail="Upload a dataset and lock its target first.")
+    try:
+        target = session.target_column
+        raw = session.raw_df
+        config = _diagnostic_config(session)
+        split = _diagnostic_holdout(raw, target, session.task_type, session)
+        session.record_evaluation("experiment_export", outer_access=True)
+        spec = build_experiment(raw, split, config, _evaluation_decisions(session, target))
+        return JSONResponse(spec, headers={"Content-Disposition": 'attachment; filename="experiment.json"'})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/api/ai-consultation")
-async def post_ai_consultation(request: Request):
+def post_ai_consultation(request: Request, body: ConsultationRequest = ConsultationRequest()):
     """Interactive endpoint to trigger fresh AI Doctor consultation with custom provider/key."""
     session_id = request.cookies.get("session_id")
     session = get_session(session_id)
@@ -717,37 +764,28 @@ async def post_ai_consultation(request: Request):
         df = session.df
         target_col = session.target_column
 
-    body = {}
-    try:
-        body = await request.json()
-    except Exception:
-        pass
-
-    provider = body.get("provider", "offline")
-    api_key = body.get("api_key")
-
     try:
         from doctor.quality import DataQualityAssessor
         from doctor.ai_consultant import AIConsultant
 
         assessor = DataQualityAssessor()
+        if target_col and session:
+            df = _diagnostic_holdout(df, target_col, session.task_type, session).train_df
         decisions = getattr(session, "decisions", None)
         quality_report = assessor.assess(
             df,
             target_column=target_col,
             decisions=decisions,
-            already_applied=bool(session and decisions),
+            already_applied=False,
         )
 
         consultant = AIConsultant()
-        profile_dict = session.profile if session else None
         report = consultant.consult(
             df=df,
-            profile=profile_dict,
             quality_assessment=quality_report,
             target_column=target_col,
-            provider=provider,
-            api_key_override=api_key if api_key else None,
+            provider=body.provider,
+            api_key_override=body.api_key.get_secret_value() if body.api_key else None,
         )
         return JSONResponse(status_code=200, content={"status": "success", "report": report.to_dict()})
     except Exception as e:
@@ -756,7 +794,7 @@ async def post_ai_consultation(request: Request):
 
 
 @router.post("/api/simulate-crash")
-async def post_simulate_crash(request: Request):
+def post_simulate_crash(request: Request, body: StressRequest = StressRequest()):
     """Executes on-demand production crash simulation across stress vectors."""
     session_id = request.cookies.get("session_id")
     session = get_session(session_id)
@@ -778,12 +816,7 @@ async def post_simulate_crash(request: Request):
                 },
             )
 
-    body = {}
-    try:
-        body = await request.json()
-    except Exception:
-        pass
-    stress_id = body.get("stress_id", "all")
+    stress_id = body.stress_id
 
     target = target_col or (df.columns[-1] if not df.empty else None)
     if not target or target not in df.columns:
@@ -796,6 +829,8 @@ async def post_simulate_crash(request: Request):
         from doctor.pipeline import fit_evaluation_remediation
         from doctor.simulator import ProductionStressSimulator
         split = _diagnostic_holdout(df, target, session.task_type if session else None, session)
+        if session:
+            session.record_evaluation("stress_simulation", outer_access=True)
         raw_tr, raw_te = split.train_df, split.test_df
         if len(raw_tr) < 10 or len(raw_te) < 2:
             return JSONResponse(status_code=200, content={"status": "unavailable", "message": "Insufficient rows to run crash simulation."})

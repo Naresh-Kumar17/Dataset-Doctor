@@ -171,7 +171,21 @@ class LeakageDetector(Detector):
             is_binary = n_unique_target == 2
 
         for col in df.columns:
-            if col == target_col or col.lower() == "id":
+            if col == target_col:
+                continue
+            provenance = ctx.feature_provenance.get(col) if ctx else None
+            if provenance and (
+                provenance.available_at_prediction is False
+                or provenance.derived_from_outcome
+                or provenance.generated_after_prediction
+            ):
+                issues.append(Issue(
+                    module_id="leakage", column=col, severity="high", certainty="certain",
+                    title=f"Inadmissible feature by declared provenance: '{col}'",
+                    description="The supplied feature provenance identifies outcome derivation or unavailability at prediction time.",
+                    evidence={"kind": "leakage", "subtype": "declared_provenance",
+                              "action_recommended": "drop_column"},
+                ))
                 continue
 
             series = df[col]
@@ -179,7 +193,11 @@ class LeakageDetector(Detector):
                 continue
 
             # 1. Direct Target Copy
-            if series.equals(y_raw) or (series == y_raw).all():
+            observed = y_raw.notna()
+            if series.equals(y_raw) or (
+                series.isna().equals(y_raw.isna())
+                and series[observed].astype(object).eq(y_raw[observed].astype(object)).all()
+            ):
                 issues.append(
                     Issue(
                         module_id="leakage",
@@ -201,6 +219,9 @@ class LeakageDetector(Detector):
                         },
                     )
                 )
+                continue
+
+            if col.lower() == "id" or (provenance and provenance.entity_identifier):
                 continue
 
             # 2. Inverted Target Clone
