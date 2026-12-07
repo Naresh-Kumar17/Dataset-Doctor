@@ -9,7 +9,7 @@ Wires routes, static asset serving, session management, and comprehensive securi
 """
 import logging
 from pathlib import Path
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,6 +27,7 @@ from app.routes.upload import router as upload_router
 from app.routes.bench import router as bench_router
 from app.routes.issues import router as issues_router
 from app.routes.decide import router as decide_router
+from app.routes.research import UPLOAD_LIMIT, require_local_research, router as research_router
 
 # Setup safe server-side logger
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -58,6 +59,20 @@ app.add_middleware(
 # -------------------------------------------------------------------------
 class SecurityMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        research = request.url.path.startswith("/research/")
+        if research:
+            try:
+                require_local_research(request)
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+            try:
+                size = int(request.headers.get("content-length", "0"))
+            except ValueError:
+                return JSONResponse({"detail": "Invalid request size."}, status_code=400)
+            if request.headers.get("transfer-encoding"):
+                return JSONResponse({"detail": "Research uploads require a declared request size."}, status_code=411)
+            if size < 0 or size > UPLOAD_LIMIT + 65536:
+                return JSONResponse({"detail": "Research upload exceeds the request limit."}, status_code=413)
         client_ip = get_client_ip(request)
 
         # 1. Global IP Rate Limiting Check
@@ -74,6 +89,8 @@ class SecurityMiddleware(BaseHTTPMiddleware):
 
         # 3. Process Request
         response = await call_next(request)
+        if research:
+            response.headers["Cache-Control"] = "no-store"
 
         # 4. Attach Modern HTTP Security Headers
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -136,6 +153,7 @@ app.include_router(upload_router)
 app.include_router(bench_router)
 app.include_router(issues_router)
 app.include_router(decide_router)
+app.include_router(research_router)
 
 # -------------------------------------------------------------------------
 # Health Check Endpoint (Public for Liveness & Monitoring)

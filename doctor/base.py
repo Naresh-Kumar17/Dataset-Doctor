@@ -64,6 +64,18 @@ class FeatureProvenance:
     entity_identifier: bool = False
     derived_from_outcome: bool = False
     generated_after_prediction: bool = False
+    prediction_timestamp: Optional[str] = None
+    outcome_available_timestamp: Optional[str] = None
+    collection_process: Optional[str] = None
+
+    def unavailable(self) -> bool:
+        if self.available_at_prediction is False or self.derived_from_outcome or self.generated_after_prediction:
+            return True
+        if self.collection_timestamp and self.prediction_timestamp:
+            created = pd.to_datetime(self.collection_timestamp, utc=True, errors="raise")
+            prediction = pd.to_datetime(self.prediction_timestamp, utc=True, errors="raise")
+            return bool(created > prediction)
+        return False
 
 
 @dataclass
@@ -77,6 +89,7 @@ class DetectionContext:
     group_column: Optional[str] = None
     time_column: Optional[str] = None
     feature_provenance: Dict[str, FeatureProvenance] = field(default_factory=dict)
+    structural_leakage_only: bool = False
 
 
 class Detector:

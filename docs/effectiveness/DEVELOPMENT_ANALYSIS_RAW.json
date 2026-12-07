@@ -1,0 +1,443 @@
+{
+  "arms": [
+    {
+      "estimator": "forest",
+      "arm": "conventional",
+      "trials": 14,
+      "harm": 0,
+      "benefit": 0,
+      "unnecessary_clean": 2,
+      "identical_choices_both_seeds": 0.42857142857142855,
+      "family_equal_mean_relative_gain": 0.0
+    },
+    {
+      "estimator": "forest",
+      "arm": "doctor",
+      "trials": 14,
+      "harm": 1,
+      "benefit": 2,
+      "unnecessary_clean": 2,
+      "identical_choices_both_seeds": 0.42857142857142855,
+      "family_equal_mean_relative_gain": 0.011015184746248671
+    },
+    {
+      "estimator": "forest",
+      "arm": "fixed",
+      "trials": 14,
+      "harm": 0,
+      "benefit": 0,
+      "unnecessary_clean": 2,
+      "identical_choices_both_seeds": 0.42857142857142855,
+      "family_equal_mean_relative_gain": 0.0
+    },
+    {
+      "estimator": "forest",
+      "arm": "guarded",
+      "trials": 14,
+      "harm": 3,
+      "benefit": 3,
+      "unnecessary_clean": 0,
+      "identical_choices_both_seeds": 0.5714285714285714,
+      "family_equal_mean_relative_gain": 2.7928429624564854e-05
+    },
+    {
+      "estimator": "forest",
+      "arm": "max_mean",
+      "trials": 14,
+      "harm": 3,
+      "benefit": 3,
+      "unnecessary_clean": 0,
+      "identical_choices_both_seeds": 0.42857142857142855,
+      "family_equal_mean_relative_gain": -3.021263166352894e-05
+    },
+    {
+      "estimator": "forest",
+      "arm": "native",
+      "trials": 14,
+      "harm": 3,
+      "benefit": 3,
+      "unnecessary_clean": 0,
+      "identical_choices_both_seeds": 0.5714285714285714,
+      "family_equal_mean_relative_gain": 2.7928429624564854e-05
+    },
+    {
+      "estimator": "forest",
+      "arm": "rule",
+      "trials": 14,
+      "harm": 0,
+      "benefit": 0,
+      "unnecessary_clean": 2,
+      "identical_choices_both_seeds": 0.42857142857142855,
+      "family_equal_mean_relative_gain": 0.0
+    },
+    {
+      "estimator": "linear",
+      "arm": "conventional",
+      "trials": 14,
+      "harm": 0,
+      "benefit": 0,
+      "unnecessary_clean": 0,
+      "identical_choices_both_seeds": 0.8571428571428571,
+      "family_equal_mean_relative_gain": 0.0
+    },
+    {
+      "estimator": "linear",
+      "arm": "doctor",
+      "trials": 14,
+      "harm": 1,
+      "benefit": 3,
+      "unnecessary_clean": 2,
+      "identical_choices_both_seeds": 0.7142857142857143,
+      "family_equal_mean_relative_gain": 0.06617063544794963
+    },
+    {
+      "estimator": "linear",
+      "arm": "fixed",
+      "trials": 14,
+      "harm": 0,
+      "benefit": 0,
+      "unnecessary_clean": 2,
+      "identical_choices_both_seeds": 0.8571428571428571,
+      "family_equal_mean_relative_gain": 0.0
+    },
+    {
+      "estimator": "linear",
+      "arm": "guarded",
+      "trials": 14,
+      "harm": 0,
+      "benefit": 3,
+      "unnecessary_clean": 0,
+      "identical_choices_both_seeds": 0.8571428571428571,
+      "family_equal_mean_relative_gain": 0.06814429051792995
+    },
+    {
+      "estimator": "linear",
+      "arm": "max_mean",
+      "trials": 14,
+      "harm": 1,
+      "benefit": 3,
+      "unnecessary_clean": 0,
+      "identical_choices_both_seeds": 0.7142857142857143,
+      "family_equal_mean_relative_gain": 0.06633115058618932
+    },
+    {
+      "estimator": "linear",
+      "arm": "rule",
+      "trials": 14,
+      "harm": 0,
+      "benefit": 0,
+      "unnecessary_clean": 2,
+      "identical_choices_both_seeds": 0.8571428571428571,
+      "family_equal_mean_relative_gain": 0.0
+    }
+  ],
+  "paired": [
+    {
+      "dataset": "nonlinear_clean",
+      "estimator": "forest",
+      "metric": "balanced_accuracy",
+      "seed": 17,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_clean",
+      "estimator": "linear",
+      "metric": "balanced_accuracy",
+      "seed": 17,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_clean",
+      "estimator": "forest",
+      "metric": "balanced_accuracy",
+      "seed": 41,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_clean",
+      "estimator": "linear",
+      "metric": "balanced_accuracy",
+      "seed": 41,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_mcar",
+      "estimator": "forest",
+      "metric": "balanced_accuracy",
+      "seed": 17,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.06636500754147823,
+      "max_mean_regret": 0.06636500754147823
+    },
+    {
+      "dataset": "nonlinear_mcar",
+      "estimator": "linear",
+      "metric": "balanced_accuracy",
+      "seed": 17,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_mcar",
+      "estimator": "forest",
+      "metric": "balanced_accuracy",
+      "seed": 41,
+      "guard_gain_vs_max_mean": -0.009049773755656076,
+      "guard_regret": 0.009049773755656076,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_mcar",
+      "estimator": "linear",
+      "metric": "balanced_accuracy",
+      "seed": 41,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_mar",
+      "estimator": "forest",
+      "metric": "balanced_accuracy",
+      "seed": 17,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.06711915535444946,
+      "max_mean_regret": 0.06711915535444946
+    },
+    {
+      "dataset": "nonlinear_mar",
+      "estimator": "linear",
+      "metric": "balanced_accuracy",
+      "seed": 17,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_mar",
+      "estimator": "forest",
+      "metric": "balanced_accuracy",
+      "seed": 41,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.02865761689291102,
+      "max_mean_regret": 0.02865761689291102
+    },
+    {
+      "dataset": "nonlinear_mar",
+      "estimator": "linear",
+      "metric": "balanced_accuracy",
+      "seed": 41,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_mnar",
+      "estimator": "forest",
+      "metric": "balanced_accuracy",
+      "seed": 17,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_mnar",
+      "estimator": "linear",
+      "metric": "balanced_accuracy",
+      "seed": 17,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "nonlinear_mnar",
+      "estimator": "forest",
+      "metric": "balanced_accuracy",
+      "seed": 41,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.009803921568627527,
+      "max_mean_regret": 0.009803921568627527
+    },
+    {
+      "dataset": "nonlinear_mnar",
+      "estimator": "linear",
+      "metric": "balanced_accuracy",
+      "seed": 41,
+      "guard_gain_vs_max_mean": 0.038461538461538436,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.038461538461538436
+    },
+    {
+      "dataset": "wine_mar",
+      "estimator": "forest",
+      "metric": "balanced_accuracy",
+      "seed": 17,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "wine_mar",
+      "estimator": "linear",
+      "metric": "balanced_accuracy",
+      "seed": 17,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "wine_mar",
+      "estimator": "forest",
+      "metric": "balanced_accuracy",
+      "seed": 41,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "wine_mar",
+      "estimator": "linear",
+      "metric": "balanced_accuracy",
+      "seed": 41,
+      "guard_gain_vs_max_mean": 0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "diabetes_mcar",
+      "estimator": "forest",
+      "metric": "mae",
+      "seed": 17,
+      "guard_gain_vs_max_mean": -0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "diabetes_mcar",
+      "estimator": "linear",
+      "metric": "mae",
+      "seed": 17,
+      "guard_gain_vs_max_mean": -0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "diabetes_mcar",
+      "estimator": "forest",
+      "metric": "mae",
+      "seed": 41,
+      "guard_gain_vs_max_mean": 0.1865434434323916,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.1865434434323916
+    },
+    {
+      "dataset": "diabetes_mcar",
+      "estimator": "linear",
+      "metric": "mae",
+      "seed": 41,
+      "guard_gain_vs_max_mean": -0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "rare_regression_mnar",
+      "estimator": "forest",
+      "metric": "mae",
+      "seed": 17,
+      "guard_gain_vs_max_mean": -0.0,
+      "guard_regret": 0.10284501857022077,
+      "max_mean_regret": 0.10284501857022077
+    },
+    {
+      "dataset": "rare_regression_mnar",
+      "estimator": "linear",
+      "metric": "mae",
+      "seed": 17,
+      "guard_gain_vs_max_mean": -0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "rare_regression_mnar",
+      "estimator": "forest",
+      "metric": "mae",
+      "seed": 41,
+      "guard_gain_vs_max_mean": -0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    },
+    {
+      "dataset": "rare_regression_mnar",
+      "estimator": "linear",
+      "metric": "mae",
+      "seed": 41,
+      "guard_gain_vs_max_mean": -0.0,
+      "guard_regret": 0.0,
+      "max_mean_regret": 0.0
+    }
+  ],
+  "provenance": [
+    {
+      "method": "combined",
+      "tp": 4,
+      "fp": 1,
+      "unflagged_positive": 2,
+      "abstentions": 7,
+      "precision": 0.8,
+      "recall": 0.6666666666666666,
+      "false_positive_rate": 0.16666666666666666,
+      "false_negative_or_abstain_rate": 0.3333333333333333
+    },
+    {
+      "method": "provenance",
+      "tp": 4,
+      "fp": 1,
+      "unflagged_positive": 2,
+      "abstentions": 4,
+      "precision": 0.8,
+      "recall": 0.6666666666666666,
+      "false_positive_rate": 0.16666666666666666,
+      "false_negative_or_abstain_rate": 0.3333333333333333
+    },
+    {
+      "method": "statistical",
+      "tp": 6,
+      "fp": 4,
+      "unflagged_positive": 0,
+      "abstentions": 0,
+      "precision": 0.6,
+      "recall": 1.0,
+      "false_positive_rate": 0.6666666666666666,
+      "false_negative_or_abstain_rate": 0.0
+    }
+  ],
+  "original_pilot_correct_counts": {
+    "native": {
+      "correct_missing": 7,
+      "correct_observed": 28
+    },
+    "conventional": {
+      "correct_missing": 5,
+      "correct_observed": 28
+    },
+    "rule": {
+      "correct_missing": 5,
+      "correct_observed": 28
+    },
+    "doctor": {
+      "correct_missing": 5,
+      "correct_observed": 27
+    }
+  },
+  "guard_abstentions": 25,
+  "exact_repeats": 28
+}

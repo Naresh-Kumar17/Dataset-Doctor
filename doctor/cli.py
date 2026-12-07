@@ -75,6 +75,8 @@ def build_parser() -> argparse.ArgumentParser:
     # 7. mcp
     subparsers.add_parser("mcp", help="Run Model Context Protocol (MCP) JSON-RPC stdio server")
 
+    from doctor.research_cli import add_parser
+    add_parser(subparsers)
     return parser
 
 
@@ -288,6 +290,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.print_help()
         return 0
 
+    if args.command == "research":
+        from doctor.research_cli import run
+        return run(args)
     if args.command == "version":
         print(f"Dataset Doctor CLI version {__version__}")
         return 0

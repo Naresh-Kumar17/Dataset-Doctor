@@ -1,0 +1,47 @@
+name: Research replay between Windows and Linux
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OMP_NUM_THREADS: '1'
+  OPENBLAS_NUM_THREADS: '1'
+
+jobs:
+  capture-windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.7'
+      - run: python -m pip install -c constraints-windows-py314.txt pandas numpy scipy scikit-learn imbalanced-learn chardet
+      - run: python -m tools.validate_research_replay capture replay-fixtures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-replay-fixtures
+          path: |
+            replay-fixtures/*.csv
+            replay-fixtures/*.json
+          retention-days: 7
+
+  replay-linux:
+    needs: capture-windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.7'
+      - run: python -m pip install -c constraints-windows-py314.txt pandas numpy scipy scikit-learn imbalanced-learn chardet
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-replay-fixtures
+          path: replay-fixtures
+      - run: python -m tools.validate_research_replay replay replay-fixtures
+      - run: python -m doctor research replay replay-fixtures/random.csv docs/effectiveness/GUARDED_REPLAY_MANIFEST.json

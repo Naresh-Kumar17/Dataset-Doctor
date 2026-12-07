@@ -1,0 +1,82 @@
+{
+  "base_commit": "4d2810c2bef196856abad18e24f4f84272bcd709",
+  "environment": {
+    "platform": "Windows-10-10.0.19045-SP0",
+    "python": "3.14.7",
+    "numpy": "2.5.2",
+    "pandas": "3.0.5",
+    "scipy": "1.18.1",
+    "scikit-learn": "1.9.1",
+    "imbalanced-learn": "0.14.2"
+  },
+  "baseline": {
+    "permanent": {
+      "passed": 373,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "non_passed": []
+    },
+    "preserved": {
+      "passed": 26,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 0,
+      "non_passed": [
+        {
+          "case": "test_LEAK02_joint_xor_characterization",
+          "outcome": "failure"
+        }
+      ]
+    }
+  },
+  "current": {
+    "permanent": {
+      "passed": 377,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "non_passed": []
+    },
+    "preserved": {
+      "passed": 26,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 0,
+      "non_passed": [
+        {
+          "case": "test_LEAK02_joint_xor_characterization",
+          "outcome": "failure"
+        }
+      ]
+    }
+  },
+  "focused": {
+    "permanent": {
+      "passed": 15,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "non_passed": []
+    }
+  },
+  "benchmark": {
+    "development_comparisons": 182,
+    "guarded_exact_repeats": 28,
+    "confirmatory_runs": 0
+  },
+  "replay": {
+    "independent_windows_legacy": 3,
+    "independent_windows_guarded": 1,
+    "linux_blocked": 1
+  },
+  "provenance": {
+    "controlled_scenarios": 12,
+    "assessments": 36
+  },
+  "restart_injection": {
+    "crash_after_scoring": "rolled back unpublished transaction",
+    "followup": "final evaluation committed",
+    "aborted_attempt_recorded": false
+  }
+}

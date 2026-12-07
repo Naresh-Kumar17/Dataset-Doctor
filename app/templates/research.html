@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/research.css">
+  <script src="/static/research.js" defer></script>
+  <title>Research Mode | Dataset Doctor</title>
+</head>
+<body>
+  <main class="research-workspace">
+    <a href="/">Exploratory workspace</a>
+    <h1>Research Mode</h1>
+    <p>Upload a fresh CSV. Explore its development rows, freeze a configuration, then score the held-out rows once.</p>
+    <p>Declare outside inspection before evaluation. Dataset Doctor cannot track access to copies of your CSV.</p>
+    <form id="research-form" class="research-controls">
+      <label>Original CSV <input type="file" name="file" accept=".csv,text/csv"></label>
+      <label>Target column <input name="target" autocomplete="off"></label>
+      <label>Task <select name="task"><option value="classification">Classification</option><option value="regression">Regression</option></select></label>
+      <label>Seed <input type="number" min="0" max="4294967295" name="seed" value="42"></label>
+      <label>Treatment selection <select name="selector"><option value="max_mean">Highest mean development score</option><option value="guarded">Guarded selection (experimental)</option></select></label>
+      <label>Group column <input name="group" autocomplete="off"></label>
+      <label>Timestamp column <input name="time" autocomplete="off"></label>
+      <label>Exclude feature columns (comma separated) <input name="exclude" autocomplete="off"></label>
+      <button type="button" data-action="create">Create experiment</button>
+      <label>Experiment ID <input id="experiment-id" autocomplete="off"></label>
+      <label>Experiment token <input type="password" id="experiment-token" autocomplete="off"></label>
+      <p>Save both values privately to reopen the experiment after closing this page.</p>
+      <div class="research-actions">
+        <button type="button" data-action="status">Status</button>
+        <button type="button" data-action="explore">Explore development</button>
+        <button type="button" data-action="freeze">Freeze configuration</button>
+        <button type="button" data-action="evaluate">Score final holdout</button>
+        <button type="button" data-action="export">Download manifest</button>
+        <button type="button" data-action="invalidate">Declare exposure and invalidate</button>
+      </div>
+    </form>
+    <output id="research-result" role="status" aria-live="polite"></output>
+  </main>
+</body>
+</html>

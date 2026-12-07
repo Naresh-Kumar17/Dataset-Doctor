@@ -6,6 +6,7 @@ and support for real-time GUI upload progress tracking.
 """
 from pathlib import Path
 from fastapi import APIRouter, File, Form, Request, Response, UploadFile
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
@@ -15,6 +16,7 @@ from doctor.registry import get_all_modules
 from app.session import create_session, get_session
 from app.security import sanitize_filename, sanitize_text_input, rate_limiter, get_client_ip
 from app.config import RATE_LIMIT_UPLOAD
+from app.routes.research import register_legacy_exposure
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).resolve().parent.parent / "templates"))
@@ -97,6 +99,7 @@ def get_load_sample_dataset(request: Request, sample_name: str):
         raw_bytes = f.read()
 
     df, metadata = load_csv(raw_bytes, filename=display_name)
+    register_legacy_exposure(df)
     profile = profile_dataframe(df)
 
     session = create_session()
@@ -203,6 +206,7 @@ async def post_upload_file(request: Request, file: UploadFile = File(...)):
             status_code=400,
         )
 
+    await run_in_threadpool(register_legacy_exposure, df)
     # 3. Create new session
     session = create_session()
     session.df = df
