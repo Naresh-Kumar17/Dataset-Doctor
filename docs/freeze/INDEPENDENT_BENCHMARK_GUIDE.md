@@ -1,0 +1,9 @@
+# Independent benchmark handoff
+
+1. Check out the local freeze source revision recorded in the [configuration](FROZEN_RESEARCH_CONFIG.json), then obtain the configuration and checksum from the same research freeze package. Use CPython 3.14.7 and install with the pinned constraints. Set OMP_NUM_THREADS and OPENBLAS_NUM_THREADS to 1.
+2. Register previously unseen datasets using [the registry template](REGISTRY_TEMPLATE.csv), one row per independent family. Predeclare inclusion on task and cohort characteristics without seeing method scores. Obtain the normalized parsed fingerprint with `python -m tools.confirmatory_handoff fingerprint DATASET.csv`. Attest that each family is independent of all previous audit, pilot and development data, including derivatives. The hash denylist cannot detect edited copies.
+3. Calculate the preregistered family count from a justified independent calibration. Freeze and archive the registry and its hash before scoring. Use relative or absolute readable paths and a new private result directory. Secure the dataset identifiers, result files and any derived model predictions.
+4. Only after explicit execution approval, run `python -m tools.confirmatory_handoff run docs/freeze/FROZEN_RESEARCH_CONFIG.json registry.csv results.jsonl --execute-confirmatory`. It verifies the checkout, config, runtime and fingerprint, then logs the registry digest, every family attempt, outcomes or errors, and row-access traces. An existing output path is refused.
+5. Run `python -m tools.confirmatory_handoff summarize results.jsonl`. This emits paired family-level results, precision, and an inconclusive result for any incomplete family. Check the analysis assumptions and prespecified resource cap separately. The scorer uses the frozen development-side fit protocol and asserts no trace contains an outer row.
+
+The synthetic regression test exercises the paired scoring machinery. The real confirmatory execution command has not been run.

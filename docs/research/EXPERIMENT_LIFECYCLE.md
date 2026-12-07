@@ -10,3 +10,5 @@
 | INVALIDATED | Confirmatory operations and release export are disallowed. Use a fresh dataset for another eligible run. |
 
 The exact same normalized fingerprint is marked exposed globally within one database after final scoring, declared access or a cooperating legacy web upload. Other records become ineligible. The service stores hashed random capabilities rather than access tokens. It verifies a capability for every experiment operation. SQLite serializes state changes and atomically commits final score, exposure and events. A caught fit/scoring failure consumes the holdout conservatively. A process crash before publication can roll back the transaction. Startup recovery and durable in-flight attempt tracking are future work.
+
+**Methodology freeze update.** Final scoring now commits an attempt ID and consumes eligibility in a transaction before scoring. A crash leaves a visible unfinished attempt and blocks re-scoring. Explicit invalidation closes a stopped attempt with a persistent aborted event. See the [final development report](../freeze/FINAL_DEVELOPMENT_REPORT.md).

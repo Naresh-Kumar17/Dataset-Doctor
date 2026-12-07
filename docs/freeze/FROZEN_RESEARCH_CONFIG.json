@@ -1,0 +1,168 @@
+{
+  "budget": {
+    "artifact_budget_mib": 400,
+    "max_cpu_hours": 4,
+    "max_model_fits": 2592,
+    "max_rss_gib": 2
+  },
+  "confirmatory_execution_authorized": false,
+  "date": "2026-12-08",
+  "dependency_lock": "constraints-windows-py314.txt",
+  "eligibility": {
+    "minimum_columns": 2,
+    "minimum_rows": 100,
+    "task": "classification",
+    "units": "one eligible independent dataset/cohort per family"
+  },
+  "estimator_aware": {
+    "forest": "native",
+    "linear": "conventional"
+  },
+  "excluded_fingerprints": [
+    "02666817b5149a8c501043f5d389e2f3ef0e246416016312a806a9b38bd485e9",
+    "21c091c081fbc059d981e76e3c9c3e8634cf109b72b4561cbff671bb8513ed48",
+    "4e1ba527348666fa630beadc3705d2886fd87957e1c991a53792f08110e76da8",
+    "63924ae60dbde576d6ffea859bd15bde650b58efd8fe933a7f0e983a8fe2703b",
+    "6b7026ba4152179e6dc68ad3243765a499a95e8c0b39a784096d3eb09d1b347e",
+    "7b42c6eee99a4bf79dd44d5fdf45ac1fc4947fabc9134917fbbd0b351b437ffe",
+    "8c36bc25f51c9cbcfb20ba00ebe398f3758a864417c947bc660609d103fca451",
+    "90421c4bf452dec39c2d8f1ba1a5b7bef68018a20218a274ec6bb5a7e7ce7591",
+    "97770be09552f47f71340a18ca870a36355bbaa812414a583f251cf93c86ada1",
+    "a14ea87b3db11158ede0290d2414b0227f36a911557d1ff1f4090d4d96f197f3",
+    "a32776e24f4f60fb63b6b7357c987d41073fbb76eecc982fc74074e64734a120",
+    "a96af2518e6a99be44e4b4f86a4d283586d5b5d517f924278b0152819ab58f07",
+    "acc88ed0a6d8e027ea1bf486996fbaccd7408e1eb56b148935d6f963802f5195",
+    "afaeef95937de37566c1967a91b7fb98f127b69da56dca981007c4db13470330",
+    "afcb12a9a36128e3c0e8914bfa49f313a530b8b67ba36a6bd53eb37ef2c0f9b2",
+    "afe7b4ff9054636173122366e4272c6bd5110925c68cfc34eb75f42ea7bca682",
+    "ce0dd376dd4fb2ec259ee2d53e103cdb02bee41855b06fa8100dfd583ca66892",
+    "d8a00bf96ffeadc1ced43cf2f578ca0ad0cedc9ce87c1db4dd107f2551312155",
+    "de2e9bba4c92f663281c777ba6220d99f581fb0a4670cd444f62b8bc8fe84974",
+    "f8655cca2e9aa5ad66955d9ad449118412d78acde613b73db3eb49ec8eb6d807"
+  ],
+  "excluded_lineages": [
+    "all prior audit, pilot and development datasets, aliases and derivatives"
+  ],
+  "failed_or_interrupted_families": "report; primary decision inconclusive",
+  "guard": {
+    "fraction_wins": 0.8,
+    "margin": 0.02,
+    "max_fold_loss": 0.02
+  },
+  "max_columns": 25,
+  "max_families": 24,
+  "max_rows": 1000,
+  "models": {
+    "forest_depths": [
+      4,
+      8
+    ],
+    "forest_trees": 24,
+    "logistic_C": [
+      1,
+      2
+    ],
+    "threads": 1
+  },
+  "primary": {
+    "comparator": "estimator_aware",
+    "family_interval": "paired family-level t intervals, bounded zero-variance fallback",
+    "harm_ci_half_width_max": 0.1,
+    "harm_relative_to_conventional": 0.02,
+    "metric": "balanced_accuracy",
+    "noninferiority_margin": 0.01,
+    "score_ci_half_width_max": 0.02
+  },
+  "runtime": {
+    "chardet": "7.7.0",
+    "imbalanced-learn": "0.14.2",
+    "joblib": "1.6.0",
+    "numpy": "2.5.2",
+    "pandas": "3.0.5",
+    "python": "3.14.7",
+    "scikit-learn": "1.9.1",
+    "scipy": "1.18.1",
+    "threadpoolctl": "3.7.0"
+  },
+  "seeds": [
+    83,
+    149
+  ],
+  "source_commit": "c82038738e5ce341dc462f5d4d3ed9d80b2be146",
+  "source_files": {
+    "constraints-windows-py314.txt": "3e6dc09d9cb1cdc89674a2201abc3fe7e743be29aceee75a47f2137ee0f55f6d",
+    "doctor/__init__.py": "ff370e3eb4fef82bb97e7c46364c7a656c5f61437dd179499ed9a1c6f7a24cb6",
+    "doctor/__main__.py": "e9000c530d194608554fd384a15390afa80345c61e0259849ae87127ae2a5892",
+    "doctor/ai_consultant.py": "d130fdec6a0729e5b03183b07f1443636f151c03096f1ba5e4cbed100b9dbcd4",
+    "doctor/api.py": "c1ec55bab08613086dc9a3d822a8e82007b4db23464df10a165d94e065634282",
+    "doctor/base.py": "e34ea82c6626a80798c2e98c2394f2aad76871577a27c218bd9a918c35e8bd71",
+    "doctor/bench.py": "22082c14b8815c394a95e8546dfd8429c851588a10df76784d4f1267bc869cc5",
+    "doctor/cli.py": "29f87ee136bdb43d24c140c12f93b4af6c7fe1b72adc8bfa76a717140dfef5cb",
+    "doctor/compare.py": "cf7029dd0ea0ae0f02c1f49d1095198b363cfb05c711a91783bca06b76b82b29",
+    "doctor/diagnostics.py": "564d222e42592ee9b8f016d459fbe5ec26ffc892fc53c51cbbb84681cba424cb",
+    "doctor/eli5.py": "0dc423e335fc761d71047646128479c2f86dd0bd5c64dd36c265055233e24430",
+    "doctor/evaluate.py": "fbf25bbdd4bd3d6eac6c9200da0bdf4ff2ab7046b9a8128563b56eeaba32f07e",
+    "doctor/experiment.py": "1b87e9c9affe7d32a95bccc70aef82c34c60c096e65602c74bfdfdf2331e7ff2",
+    "doctor/explainability.py": "279277971db1082ebd3cd3bf82073c46fc561ec667b626ab0c18409384bd5c54",
+    "doctor/export.py": "1c6b93ee92766e53c12172b7d873e49a5e96757a7f47291abbf8a867064ebf6a",
+    "doctor/issues/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "doctor/issues/duplicates/__init__.py": "305d284a9595882b2364e1f6174943e6eff85dd2954a32962a0f41caaf59823e",
+    "doctor/issues/duplicates/advise.py": "9804039f98bb5082488026c7debddab7aead83042433f670b9ae9e055b92f33f",
+    "doctor/issues/duplicates/detect.py": "597069ee4c3b056cc25949c1685643ae67f1513e5ecb0405c3fcaaf78d81eba6",
+    "doctor/issues/duplicates/explain.py": "8f9b551a812c167815780f4c85108fe08ea94e3e2f65c3992a0d8b9521cc4541",
+    "doctor/issues/duplicates/fix.py": "962676cf84c67cd6d5b7f26e6e4541f47547d5ea982b2bd168140dc74737a8ef",
+    "doctor/issues/imbalance/__init__.py": "ddc896a4bb7e24e1f4f9f696cbc21b87f5ecb54a9bda725a57ebb7460c9dff5e",
+    "doctor/issues/imbalance/advise.py": "0608813aea64ea6e04af50be688f04e7f33a25344281f3559f1638f3ba35078b",
+    "doctor/issues/imbalance/detect.py": "fd808ab5b202d9e7437544cbafcc65f479f9f4d76dc1875c0a016fa4164ab9d1",
+    "doctor/issues/imbalance/explain.py": "9e0339f886990fe99609f99a64bda3d7c44077c1fbf03935523c2a04f58b7487",
+    "doctor/issues/imbalance/fix.py": "bea93be2d267e210a76e81c575afe09248d2ae318e8073484465625fe3750a98",
+    "doctor/issues/leakage/__init__.py": "60587a0e0b9f934dec66a5a13f60a84cc179f349328f24e455f372bbf592fc82",
+    "doctor/issues/leakage/advise.py": "bccbc02c64a97e5d6c551f6194d49b1b3d320387058b50b4b411a4860ec2f948",
+    "doctor/issues/leakage/detect.py": "bde263778adf9f8611dd92014cb3ebc9dc6f29979e586f30359681932d8c7416",
+    "doctor/issues/leakage/explain.py": "3d38c0fbc0c74239c298916b8c7bdb929b1dac52eb74633d1bd7ae839eae3929",
+    "doctor/issues/leakage/fix.py": "679163415afc5596b4b4438fe55d071197c0703541ee805ea4a847ddf27f010a",
+    "doctor/issues/nulls/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "doctor/issues/nulls/advise.py": "e93e52a0359c0ffa4461bbc126fa03cf056ecda63fc6d734b04d5863015fa31d",
+    "doctor/issues/nulls/detect.py": "cc82e38b2d09c837f82cca38f6003c807dfbe7e5ce0e26ff305bf1d260ece5ac",
+    "doctor/issues/nulls/explain.py": "d94c62125e4e0be620a324cb9ceb0117b2449903f9be2723ace52d0f6632a8c5",
+    "doctor/issues/nulls/fix.py": "2b3d783e31555705bc20859f83dc69edbe489aa2e29e0f66ee04303ce0460695",
+    "doctor/issues/outliers/__init__.py": "d4bab688700ba52dfce9e16a84fb2afd3b42fe8ab05eebc805a2c80ec842047d",
+    "doctor/issues/outliers/advise.py": "4457bace810ccec9288257a6e327433d1d2530fa1f80deaa6fe3aa93e27c12a8",
+    "doctor/issues/outliers/detect.py": "4ed56e2c5d584c84853309e9a0e2eee006ed2114cb401b5fc33e5f5248083aae",
+    "doctor/issues/outliers/explain.py": "bfa1e8a311b130b6088595222e38fe65ba1a91f83917e685836db48b1942ebe8",
+    "doctor/issues/outliers/fix.py": "c3c2d032ac9247d6b591f16a0a0857b5a0c1c87c40460c7ab6412db52077d78d",
+    "doctor/issues/types/__init__.py": "2220832fdb735ac9c7e848181ce5f3c5453f067800d3f622b1fdd5d1968e7e88",
+    "doctor/issues/types/advise.py": "e92235e63ad45e2e3edd42ebaac45ae4f0ed90b7a6b3d4ad20a0752518e8e53e",
+    "doctor/issues/types/detect.py": "eab0bc2b9d3cb90910cf2932c7308cbed324d21d42a0ae653002a03390f230e4",
+    "doctor/issues/types/explain.py": "dc9bcea5c6019b572a16a79651d350631c609bb534231b7a9fdbfd4bfc23d522",
+    "doctor/issues/types/fix.py": "1e8fe755392a3d7516826746e45a5ef9c3c3370c67c5951fa39db3c970217d4f",
+    "doctor/loader.py": "c10db90ae5268bc4b90befd12d6a420883aae9fdc9b3266c3b9fe036d2c2301f",
+    "doctor/manifest.py": "718daedf209c6d642043ada37d6ce1e0a02d35e9e36537cbdab153342ffa41a6",
+    "doctor/mcp.py": "73f337c598f62ee3a583611e6ac3229ae285e0ac483961cf469a93f05c36f23c",
+    "doctor/passport.py": "a51d779d55ef3717e0abe7bec383a1bccb3fd27651135f307ee7302713b3f649",
+    "doctor/pipeline.py": "207b4462bb6d180658cd885e357c6e09074568934f0ae9ff497f2d995ca86a18",
+    "doctor/profile.py": "f637ca0182d5423d6a637c7248695335980a9869ba5aee2f7888a7b9ff2ec644",
+    "doctor/quality.py": "c7083d7192d2789e980cee7b012da2ece8d9a0a17a26f1c37a5de6ceb7edf73c",
+    "doctor/registry.py": "daa3c1e1711fd65a28a1d4eccb2deb24dbfe7282b8af7d86a8debf508fcf4fe7",
+    "doctor/research.py": "3936ce766b6d3ecbba404621a365f53e6fe45de8bb8e5de8049efcc9036b18fc",
+    "doctor/research_cli.py": "a0a9f8df0417ef3e6be73df38ee729f2a9542e14f02ac53bf76877a77ddb75eb",
+    "doctor/research_evaluation.py": "4fe1d3d848282ff7bfa97611c0c3bcde09d04a05a14adac0b080dfcd86e4b9e9",
+    "doctor/simulator.py": "ee603a0b896c0f17a09f3e2a54a3eec1827f653c8cd0b30554f7d0fade37f991",
+    "doctor/split.py": "5184f35b7532a000bc76687ca66b588d631820716851d5e6b7ec5239a801977d",
+    "doctor/treatment_selection.py": "fad96bf1d0859a392d6a42819332dc7d53c176583381c59e126419f180380afb",
+    "tools/confirmatory_handoff.py": "534aab3e2e2a331db2d3930aa83e368986385474a7b57c9c0144beae6d8e6340"
+  },
+  "split": {
+    "group_or_time_if_dependent": true,
+    "inner_max_folds": 5,
+    "outer_test_fraction": 0.2
+  },
+  "treatments": [
+    "native_where_supported",
+    "conventional",
+    "rule",
+    "doctor",
+    "fixed"
+  ],
+  "version": "1.0.0"
+}
