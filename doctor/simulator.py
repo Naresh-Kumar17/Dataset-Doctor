@@ -115,14 +115,17 @@ class ProductionStressSimulator:
         else:
             if y_tr_series.nunique() < 2:
                 raise ValueError("At least 2 distinct target classes are required for crash simulation.")
-            if set(pd.concat([y_tr_series, y_te_series]).unique()).issubset({0, 1, 0.0, 1.0}):
+            if set(y_tr_series.unique()).issubset({0, 1, 0.0, 1.0}):
+                if not y_te_series.isin(y_tr_series.unique()).all():
+                    raise ValueError("Stress evaluation cannot score target classes absent from training.")
                 y_tr = y_tr_series.astype(int).values
                 y_te = y_te_series.astype(int).values
             else:
                 le = LabelEncoder()
-                le.fit(pd.concat([y_tr_series, y_te_series]).astype(str))
-                y_tr = le.transform(y_tr_series.astype(str))
-                y_te = le.transform(y_te_series.astype(str))
+                y_tr = le.fit(y_tr_series).transform(y_tr_series)
+                if not y_te_series.isin(le.classes_).all():
+                    raise ValueError("Stress evaluation cannot score target classes absent from training.")
+                y_te = le.transform(y_te_series)
 
         prep = Preprocessor(max_categories=25, impute_strategy=impute_strategy)
         X_tr_enc = prep.fit_transform(X_tr_raw)

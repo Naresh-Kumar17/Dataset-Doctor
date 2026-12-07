@@ -10,7 +10,8 @@ Provides a unified, headless Python interface for scripts, notebooks, and pipeli
 - doc.explain()
 - doc.auto_remediate()
 """
-from dataclasses import asdict
+from datetime import datetime, timezone
+from threading import RLock
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
@@ -53,6 +54,10 @@ class DatasetDoctor:
         self.pipeline: RemediationPipeline = RemediationPipeline()
         self.last_assessment: Optional[QualityAssessment] = None
         self.last_eval_result: Optional[EvalResult] = None
+        self.evaluation_history: list[dict] = []
+        self._evaluation_lock = RLock()
+        self._outer_accessed = False
+        self._final_closed = False
 
         # Auto-detect task type if target given but task_type not specified
         if self.target and self.target in self.df.columns and not self.task_type:
@@ -143,7 +148,7 @@ class DatasetDoctor:
         self.test_df = split_res.test_df
         return self.train_df, self.test_df
 
-    def evaluate(self, fast_mode: bool = False) -> EvalResult:
+    def evaluate(self, fast_mode: bool = False, *, purpose: str = "legacy") -> EvalResult:
         """
         Trains fixed baseline model strictly on train partition and evaluates
         against the untouched, locked test partition with 5-fold CV noise bounds.
@@ -156,18 +161,39 @@ class DatasetDoctor:
         assert self.target is not None, "Evaluation requires target column to be set."
 
         config = self.split_config or SplitConfig()
-        self.last_eval_result = evaluate_model(
-            self.train_df,
-            self.test_df,
-            target=self.target,
-            task_type=self.task_type or "classification",
-            fast=fast_mode,
-            random_seed=config.random_state,
-            group_column=config.group_column,
-            time_column=config.time_column,
-            remediation_decisions=self.pipeline.decisions if self.pipeline else None,
-        )
-        return self.last_eval_result
+        if purpose not in {"legacy", "exploratory", "final"}:
+            raise ValueError("Choose legacy, exploratory or final evaluation.")
+        with self._evaluation_lock:
+            train, test = self.train_df, self.test_df
+            if purpose == "exploratory":
+                development = split_dataset(train, self.target, self.task_type, config=config)
+                train, test = development.train_df, development.test_df
+            elif self._final_closed or (purpose == "final" and self._outer_accessed):
+                raise ValueError("Final evaluation requires a previously unused outer holdout.")
+            if purpose != "exploratory":
+                self._outer_accessed = True
+            if purpose == "final":
+                self._final_closed = True
+            decisions = list(self.pipeline.decisions) if self.pipeline else []
+            event = {
+                "at": datetime.now(timezone.utc).isoformat(), "purpose": purpose,
+                "scored_rows": len(test), "outer_access": purpose != "exploratory",
+                "decisions": [(d.issue_id, d.column, d.option_id) for d in decisions],
+                "status": "started",
+            }
+            self.evaluation_history.append(event)
+            try:
+                self.last_eval_result = evaluate_model(
+                    train, test, target=self.target, task_type=self.task_type or "classification",
+                    fast=fast_mode, random_seed=config.random_state,
+                    group_column=config.group_column, time_column=config.time_column,
+                    remediation_decisions=decisions,
+                )
+            except Exception:
+                event["status"] = "failed"
+                raise
+            event["status"] = "completed"
+            return self.last_eval_result
 
     def explain(self, n_repeats: int = 5, random_state: int = 42) -> AttributionProfile:
         """
@@ -181,16 +207,11 @@ class DatasetDoctor:
         assert self.target is not None, "Explainability requires target column to be set."
 
         config = self.split_config or SplitConfig()
-        explain_train = self.train_df
-        if self.pipeline and self.pipeline.steps:
-            if config.group_column or config.time_column:
-                raise ValueError("Structured attribution requires fold-specific remediation.")
-            explain_train = self.pipeline.transform(self.train_df, is_test=False)
-
         explainer = ModelExplainer(n_repeats=n_repeats, random_state=random_state)
         return explainer.explain(
-            explain_train, target_column=self.target,
+            self.train_df, target_column=self.target,
             group_column=config.group_column, time_column=config.time_column,
+            remediation_decisions=self.pipeline.decisions if self.pipeline else None,
         )
 
     def auto_remediate(self) -> RemediationPipeline:
@@ -215,7 +236,10 @@ class DatasetDoctor:
 
         fit_source = self.train_df if self.train_df is not None else self.df
         curr_df = fit_source.copy()
-        ctx = DetectionContext(target_column=self.target, task_type=self.task_type)
+        config = self.split_config or SplitConfig()
+        ctx = DetectionContext(target_column=self.target, task_type=self.task_type,
+                               group_column=config.group_column, time_column=config.time_column,
+                               random_seed=config.random_state)
         pipe = RemediationPipeline()
 
         # Step 1a: Types normalization (numeric, dates, booleans, constant) before deduplication
@@ -269,7 +293,8 @@ class DatasetDoctor:
         outlier_issues = OutlierDetector().detect(curr_df, ctx)
         outlier_adv = OutlierAdvisor()
         for iss in outlier_issues:
-            rec = outlier_adv.advise(iss, curr_df, target=self.target, ctx=ctx)
+            rec = outlier_adv.advise(iss, curr_df, target=self.target, ctx=ctx,
+                                     measure=not (ctx.group_column or ctx.time_column))
             if rec.recommended != "leave":
                 pipe.record_decision(Decision(issue_id="outliers", column=iss.column, option_id=rec.recommended, params={}, decided_by="recommended_accepted"), fit_source)
         curr_df = pipe.transform(fit_source, is_test=False) if pipe.steps else fit_source.copy()
@@ -296,12 +321,14 @@ class DatasetDoctor:
         """
         from doctor.ai_consultant import AIConsultant
         consultant = AIConsultant()
-        assessment = self.audit() if not self.last_assessment else self.last_assessment
-        profile_obj = self.profile()
-        profile_dict = asdict(profile_obj) if profile_obj is not None else {}
+        if self.target and self.train_df is None:
+            self.split()
+        source = self.train_df if self.train_df is not None else self.df
+        assessment = DataQualityAssessor().assess(
+            source, target_column=self.target, task_type=self.task_type, decisions=self.pipeline.decisions,
+        )
         return consultant.consult(
-            df=self.df,
-            profile=profile_dict,
+            df=source,
             quality_assessment=assessment,
             target_column=self.target,
             provider=provider,
@@ -309,9 +336,33 @@ class DatasetDoctor:
         )
 
     def export_script(self, out_path: Union[str, Path] = "reproduce.py") -> str:
-        """Exports a standalone reproduce.py script with all learned parameters."""
+        """Export fitted cleaning steps for a CSV."""
         code_str = self.pipeline.export_reproduce_code()
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(code_str)
         return code_str
+
+    def export_experiment(self, out_path: Union[str, Path], *, fast: bool = False) -> dict:
+        """Evaluate and export a versioned replay specification for the core model."""
+        import json
+        from doctor.export import build_experiment
+
+        if self.train_df is None or self.test_df is None:
+            self.split()
+        config = self.split_config or SplitConfig()
+        # Re-derive the split from the original frame so mutable SDK partition views
+        # cannot be mistaken for the recorded input.
+        split = split_dataset(self.df, self.target, self.task_type, config=config)
+        with self._evaluation_lock:
+            if self._final_closed:
+                raise ValueError("The outer holdout was already consumed by a final evaluation.")
+            self._outer_accessed = True
+            self.evaluation_history.append({
+                "at": datetime.now(timezone.utc).isoformat(), "purpose": "export",
+                "outer_access": True, "status": "requested",
+                "decisions": [(d.issue_id, d.column, d.option_id) for d in self.pipeline.decisions],
+            })
+            spec = build_experiment(self.df, split, config, self.pipeline.decisions, fast=fast)
+        Path(out_path).write_text(json.dumps(spec, indent=2, allow_nan=False), encoding="utf-8")
+        return spec
 

@@ -80,6 +80,7 @@ class NullAdvisor(Advisor):
                 target=target,
                 task_type=task_type,
                 random_seed=random_seed,
+                ctx=ctx,
             )
         else:
             # Fallback when CV cannot be executed (e.g. target missing, EDA mode)
@@ -230,18 +231,21 @@ class NullAdvisor(Advisor):
         target: str,
         task_type: Optional[str],
         random_seed: int,
+        ctx: Optional[DetectionContext] = None,
     ) -> List[Option]:
         """
         Runs CV on train_df for each candidate option using fixed-model evaluation.
         """
         from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
-        from sklearn.model_selection import StratifiedKFold, KFold
+        from doctor.evaluate import advisor_validation_folds
         from sklearn.metrics import f1_score, r2_score
 
         fixer = NullFixer()
         results: List[Option] = []
         is_classification = (task_type == "classification")
-        y_train_raw = train_df[target].values
+        train_df = train_df.dropna(subset=[target])
+        ctx = ctx or DetectionContext(random_seed=random_seed)
+        split_column = ctx.group_column or ctx.time_column
         n_total_rows = len(train_df)
 
         for opt_id in options:
@@ -262,20 +266,14 @@ class NullAdvisor(Advisor):
             # Run 5-fold CV on train_df
             cv_scores: List[float] = []
             try:
-                if is_classification:
-                    # Stratified K-Fold
-                    counts = np.bincount(y_train_raw.astype(int)) if np.issubdtype(y_train_raw.dtype, np.integer) else pd.Series(y_train_raw).value_counts().values
-                    min_samples = int(np.min(counts)) if len(counts) > 0 else 5
-                    n_splits = max(2, min(5, min_samples))
-                    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_seed)
-                    splits = list(skf.split(train_df, y_train_raw))
-                else:
-                    kf = KFold(n_splits=5, shuffle=True, random_state=random_seed)
-                    splits = list(kf.split(train_df, y_train_raw))
+                splits = advisor_validation_folds(train_df, target, ctx, classification=is_classification)
 
                 for fold_tr_idx, fold_val_idx in splits:
                     fold_train = train_df.iloc[fold_tr_idx].copy()
                     fold_val = train_df.iloc[fold_val_idx].copy()
+                    if split_column:
+                        fold_train = fold_train.drop(columns=split_column)
+                        fold_val = fold_val.drop(columns=split_column)
 
                     # Fit fix strictly on fold_train, transform both fold_train and fold_val
                     fold_fitted = fixer.fit(fold_train, decision)

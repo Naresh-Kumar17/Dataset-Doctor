@@ -25,11 +25,24 @@ class SessionData:
     split_mode: str = "random"
     split_column: Optional[str] = None
     pipeline: Optional[Any] = None
+    evaluation_history: List[Dict[str, Any]] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
     last_accessed: float = field(default_factory=time.time)
 
     def touch(self):
         self.last_accessed = time.time()
+
+    def record_evaluation(self, purpose: str, *, outer_access: bool) -> None:
+        with SESSION_LOCK:
+            self.evaluation_history.append({
+                "at": time.time(), "purpose": purpose, "outer_access": outer_access,
+                "target": self.target_column, "split_mode": self.split_mode,
+                "decisions": [
+                    (item.get("issue_id"), item.get("column"), item.get("option_id"))
+                    for item in self.decisions
+                ],
+            })
+            del self.evaluation_history[:-100]
 
 
 # In-memory session store protected by a re-entrant lock: session_id -> SessionData

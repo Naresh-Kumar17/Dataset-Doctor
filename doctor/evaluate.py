@@ -42,6 +42,7 @@ class EvalResult:
     accuracy_reliable: bool = True
     warnings: List[str] = field(default_factory=list)
     majority_baseline: Optional[Dict[str, float]] = None
+    test_predictions: Optional[list] = field(default=None, repr=False)
 
 
 def optimal_n_jobs(n_rows: int) -> int:
@@ -413,7 +414,7 @@ def _compute_regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[
 def _structured_folds(train, test, group_column, time_column, count, *, labels=None, seed=42):
     if group_column:
         groups = train[group_column]
-        test_groups = test[group_column]
+        test_groups = test[group_column] if test is not None else pd.Series(dtype=groups.dtype)
         if groups.isna().any() or test_groups.isna().any() or set(groups) & set(test_groups):
             raise ValueError("Evaluation requires complete and disjoint groups.")
         count = min(count, groups.nunique())
@@ -438,8 +439,8 @@ def _structured_folds(train, test, group_column, time_column, count, *, labels=N
         raise ValueError("Could not make grouped validation folds containing every class. Each class needs independent groups in both training and validation.")
 
     times = pd.to_datetime(train[time_column], errors="coerce", utc=True)
-    future = pd.to_datetime(test[time_column], errors="coerce", utc=True)
-    if times.isna().any() or future.isna().any() or times.max() >= future.min():
+    future = pd.to_datetime(test[time_column], errors="coerce", utc=True) if test is not None else None
+    if times.isna().any() or (future is not None and (future.isna().any() or times.max() >= future.min())):
         raise ValueError("Evaluation requires valid timestamps and a strictly later test period.")
     distinct = times.sort_values().unique()
     count = min(count, len(distinct) - 1)
@@ -449,6 +450,21 @@ def _structured_folds(train, test, group_column, time_column, count, *, labels=N
         (np.flatnonzero(times.isin(distinct[fit])), np.flatnonzero(times.isin(distinct[validate])))
         for fit, validate in TimeSeriesSplit(n_splits=count).split(distinct)
     ]
+
+
+def advisor_validation_folds(frame, target, ctx, *, classification):
+    """Select validation folds using only the supplied development rows."""
+    label = frame[target]
+    seed = ctx.random_seed
+    if ctx.group_column or ctx.time_column:
+        return _structured_folds(
+            frame, None, ctx.group_column, ctx.time_column, 5,
+            labels=label.to_numpy() if classification else None, seed=seed,
+        )
+    if classification:
+        count = max(2, min(5, int(label.value_counts().min())))
+        return list(StratifiedKFold(count, shuffle=True, random_state=seed).split(frame, label))
+    return list(KFold(min(5, len(frame)), shuffle=True, random_state=seed).split(frame))
 
 
 def evaluate_split(
@@ -463,6 +479,7 @@ def evaluate_split(
     group_column: Optional[str] = None,
     time_column: Optional[str] = None,
     remediation_decisions: Optional[list] = None,
+    record_predictions: bool = False,
 ) -> EvalResult:
     """
     Evaluates a dataset split using fixed Random Forest models with 5-fold CV on train
@@ -647,6 +664,7 @@ def evaluate_split(
             accuracy_reliable=accuracy_reliable,
             warnings=warnings,
             majority_baseline=majority_baseline,
+            test_predictions=y_test_pred.tolist() if record_predictions else None,
         )
 
     else:
@@ -698,6 +716,7 @@ def evaluate_split(
             test_scores=test_scores,
             accuracy_reliable=True,
             warnings=warnings,
+            test_predictions=y_test_pred.tolist() if record_predictions else None,
         )
 
 

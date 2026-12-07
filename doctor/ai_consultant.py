@@ -14,11 +14,30 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, ConfigDict
 import urllib.request
 import urllib.error
 
 logger = logging.getLogger("dataset_doctor.ai_consultant")
+
+
+class SemanticFinding(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    column: str
+    risk_level: Literal["HIGH", "MEDIUM", "LOW"]
+    rationale: str
+
+
+class ProviderReport(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    clinical_impression: str
+    patient_status: Literal["CRITICAL", "GUARDED", "STABLE", "EXCELLENT"]
+    survival_forecast: str
+    semantic_leakage_review: list[SemanticFinding]
+    fairness_bias_analysis: str
+    prescriptions: list[str]
+    discharge_letter_markdown: str
 
 
 @dataclass
@@ -199,7 +218,7 @@ class AIConsultant:
     ) -> AIConsultationReport:
         """Invokes Google Gemini REST endpoint."""
         ctx = self._build_context_summary(df, profile, quality_assessment, experiment_result, error_profile, target_column)
-        prompt = self._create_clinical_prompt(ctx)
+        prompt = self._create_clinical_prompt(self._external_context(ctx))
 
         url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
         payload = {
@@ -219,7 +238,7 @@ class AIConsultant:
 
         text_content = data["candidates"][0]["content"]["parts"][0]["text"]
         parsed = json.loads(text_content)
-        return self._format_json_response(parsed, provider="Google Gemini 1.5 Flash")
+        return self._format_json_response(parsed, "Google Gemini 1.5 Flash", ctx["columns"])
 
     def _consult_openai(
         self,
@@ -233,7 +252,7 @@ class AIConsultant:
     ) -> AIConsultationReport:
         """Invokes OpenAI or OpenAI-compatible endpoint."""
         ctx = self._build_context_summary(df, profile, quality_assessment, experiment_result, error_profile, target_column)
-        prompt = self._create_clinical_prompt(ctx)
+        prompt = self._create_clinical_prompt(self._external_context(ctx))
 
         url = f"{self.openai_base_url}/chat/completions"
         payload = {
@@ -261,7 +280,16 @@ class AIConsultant:
 
         text_content = data["choices"][0]["message"]["content"]
         parsed = json.loads(text_content)
-        return self._format_json_response(parsed, provider="OpenAI GPT-4o-mini")
+        return self._format_json_response(parsed, "OpenAI GPT-4o-mini", ctx["columns"])
+
+    @staticmethod
+    def _external_context(ctx):
+        # Detector narratives and slice labels can carry values from source rows.
+        return {**ctx, "critical_blockers": len(ctx["critical_blockers"]),
+                "domain_findings": {
+                    name: {"status": finding["status"], "unresolved": finding["unresolved"]}
+                    for name, finding in ctx["domain_findings"].items()
+                }, "error_summary": {}, "model_summary": {}}
 
     def _create_clinical_prompt(self, ctx: Dict[str, Any]) -> str:
         return f"""
@@ -297,17 +325,11 @@ RETURN STRICTLY JSON WITH THESE EXACT KEYS:
 }}
 """
 
-    def _format_json_response(self, parsed: Dict[str, Any], provider: str) -> AIConsultationReport:
-        return AIConsultationReport(
-            clinical_impression=parsed.get("clinical_impression", "Evaluation completed."),
-            patient_status=parsed.get("patient_status", "GUARDED"),
-            survival_forecast=parsed.get("survival_forecast", "Moderate production risk."),
-            semantic_leakage_review=parsed.get("semantic_leakage_review", []),
-            fairness_bias_analysis=parsed.get("fairness_bias_analysis", "Subgroup fairness has not been assessed."),
-            prescriptions=parsed.get("prescriptions", ["Apply standard pipeline remediation."]),
-            discharge_letter_markdown=parsed.get("discharge_letter_markdown", "Consultation complete."),
-            provider=provider,
-        )
+    def _format_json_response(self, parsed, provider, columns):
+        report = ProviderReport.model_validate(parsed)
+        if any(finding.column not in columns for finding in report.semantic_leakage_review):
+            raise ValueError("Consultation references an unknown feature.")
+        return AIConsultationReport(**report.model_dump(), provider=provider)
 
     def _synthesize_offline_consultation(
         self,

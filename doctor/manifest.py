@@ -58,6 +58,8 @@ class SplitProvenance:
     target_column: Optional[str] = None
     class_ratio_train: Optional[Dict[str, float]] = None
     class_ratio_test: Optional[Dict[str, float]] = None
+    train_positions: Optional[List[int]] = None
+    test_positions: Optional[List[int]] = None
 
 
 @dataclass
@@ -141,6 +143,10 @@ class ManifestGenerator:
             target_column=target_column,
             class_ratio_train=train_ratios,
             class_ratio_test=test_ratios,
+            train_positions=raw_df.index.get_indexer(train_df.index).tolist()
+            if raw_df.index.is_unique and train_df.index.isin(raw_df.index).all() else None,
+            test_positions=raw_df.index.get_indexer(test_df.index).tolist()
+            if raw_df.index.is_unique and test_df.index.isin(raw_df.index).all() else None,
         )
 
         # Decision log serialization
