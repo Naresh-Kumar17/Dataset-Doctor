@@ -39,7 +39,7 @@
         {
           "test": "::test_EXP01_replay_keeps_separate_output_partitions",
           "kind": "failure",
-          "message": "AssertionError: assert False\n +  where False = exists()\n +    where exists = (WindowsPath('C:/Users/3tee/.codex/visualizations/2026/12/07/01a25164-7669-7280-ab67-0fa62af0f087/audit/remediation-pre/test_EXP01_replay_keeps_separa0') / 'test_clean.csv').exists"
+          "message": "AssertionError: assert False\n +  where False = exists()\n +    where exists = (WindowsPath('<local-test-directory>') / 'test_clean.csv').exists"
         },
         {
           "test": "::test_CV05_sdk_attribution_remediation_is_fitted_after_validation_split",

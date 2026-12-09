@@ -1,27 +1,36 @@
-# Byte-compiled / optimized / cache files
+# Python environments and caches
+/.venv/
+/venv/
+/ENV/
+/env/
 __pycache__/
 *.py[cod]
 *$py.class
-*.so
+
+# Testing and coverage
 .pytest_cache/
+.hypothesis/
 .coverage
 .coverage.*
-htmlcov/
-.cache
-nosetests.xml
-coverage.xml
+/htmlcov/
+/nosetests.xml
+/coverage.xml
 *.cover
 
-# Environments & Virtual Envs
-.venv/
-venv/
-ENV/
-env/
-.env
-.env.*
-!.env.example
+# Build artifacts
+/build/
+/dist/
+*.egg-info/
+.eggs/
+*.so
 
-# Development, IDE & OS artifacts
+# IDE and editor settings
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Operating system files
 .DS_Store
 .DS_Store?
 ._*
@@ -29,40 +38,52 @@ env/
 .Trashes
 ehthumbs.db
 Thumbs.db
-.idea/
-.vscode/
-*.swp
-*.swo
 
-# Secrets, Keys, Certificates
+# Secrets and local configuration
+.env
+.env.*
+!/.env.example
 *.pem
 *.key
 *.cert
 *.crt
 *.pfx
-secrets/
+/secrets/
 
-# Data Uploads & Local Caches
-data/uploads/
-bench_results.json
+# Temporary uploads, exports, and logs
+/data/uploads/
+/bench_results.json
+/logs/
 *.log
-logs/
-
-# Build & Packaging
-build/
-dist/
-*.egg-info/
-.eggs/
-
-# Generated Pipeline & Manifest Artifacts
 reproduce.py
 *_manifest.json
+!/docs/effectiveness/GUARDED_REPLAY_MANIFEST.json
 custom_reproduce.py
 discharge_summary.md
 
-# Scratch, Temporary & Experimental files
-experiments/
-progress.txt
-LOCAL_ROADMAP.md
-docs/GITHUB_INSTRUCTIONS.md
-docs/issues/
+# Local databases and sidecars
+/*.sqlite
+/*.sqlite-*
+/*.sqlite3
+/*.sqlite3-*
+/*.db
+/*.db-*
+
+# Internal development reports and release artifacts
+/progress.txt
+/LOCAL_ROADMAP.md
+/REPOSITORY_CLEANUP_REPORT.md
+/docs/GITHUB_INSTRUCTIONS.md
+/docs/USER_FRIENDLY_ROADMAP.md
+/docs/issues/
+/docs/research/IMPLEMENTATION_PROGRESS.md
+/scripts/scheduled_push.ps1
+/patient_zero_pathology.csv
+
+# Local research artifacts and caches
+/experiments/
+/replay-fixtures/
+/.cache/
+
+# Temporary demo assets
+/demo-recordings/

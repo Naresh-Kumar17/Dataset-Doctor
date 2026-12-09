@@ -30,7 +30,7 @@
 
 ## Repository hygiene
 
-- The tracked-tree credential pattern scan found no provider key, GitHub token, or private-key matches. The local `.env`, research database directory, upload cache, and Python caches are ignored. No tracked local database or log was found. The preserved remediation JSON contains a historical local path at line 42. The largest tracked file is the 3.7 MB development evidence archive.
+- The tracked-tree credential pattern scan found no provider key, GitHub token, or private-key matches. The local `.env`, research database directory, upload cache, and Python caches are ignored. No tracked local database or log was found. The preserved remediation JSON retains the historical failure details with the private local path redacted. The largest tracked file is the 3.7 MB development evidence archive.
 
 ## Final release checks
 
