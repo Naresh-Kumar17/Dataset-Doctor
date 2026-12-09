@@ -208,7 +208,18 @@ h3 { font-size: 20px; }
 .banner.success { background: var(--green); }
 
 /* Dropzone */
+.dropzone-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.dropzone-input:focus-visible + .dropzone-box {
+  outline: 3px solid var(--ink);
+  outline-offset: 5px;
+}
 .dropzone-box {
+  display: block;
   border: 3px dashed var(--ink);
   background: var(--yellow);
   padding: 48px 20px;
@@ -223,6 +234,7 @@ h3 { font-size: 20px; }
   background: #ffea79;
 }
 .dropzone-icon {
+  display: block;
   font-size: 44px;
   margin-bottom: 12px;
 }
@@ -665,8 +677,16 @@ pre {
   }
   .stepper-track {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+  }
+  .stepper-step {
+    gap: 6px;
+    padding-inline: 8px;
+    white-space: normal;
+  }
+  .stepper-badge {
+    flex-shrink: 0;
   }
   .stepper-divider {
     display: none;

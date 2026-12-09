@@ -1205,7 +1205,7 @@
     <!-- Leakage Notice Banner -->
     <div class="banner warning" style="margin-bottom: 24px;">
       <div>
-        <strong>DATA LEAKAGE PREVENTION:</strong> Leaking columns introduce artificial target information unavailable at inference time. Removing these columns eliminates validation metric delusion while preserving <strong>100% of rows</strong> in both train and test partitions.
+        Review when each flagged feature becomes available. Remove it if that information would be unavailable at prediction time. Dropping a column leaves the rows in place.
       </div>
     </div>
 
